@@ -22,6 +22,25 @@ cmake --preset release && cmake --build --preset release -j
 ctest --preset release --output-on-failure
 ```
 
+Clean and rebuild from scratch:
+
+```
+# remove the build tree (presets build into build/<preset>/)
+rm -rf build/release
+cmake --preset release && cmake --build --preset release -j
+
+# or, keeping the configuration, only remove built objects first
+cmake --build --preset release --target clean
+cmake --build --preset release -j
+
+# without presets
+rm -rf build && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+```
+
+The executable is `build/release/app/coreflow` (or `build/app/coreflow` without presets).
+`rm -rf build` removes only generated files; sources are never touched. Add `-DCOREFLOW_BUILD_TESTS=OFF`
+to skip Catch2 and the tests.
+
 Presets: `debug`, `release`, `asan` (address + UB sanitizers), `ci`, `make-release` (Unix Makefiles).
 CMake options: `COREFLOW_BUILD_TESTS`, `COREFLOW_BUILD_BENCHMARKS`, `COREFLOW_ENABLE_SANITIZERS`,
 `COREFLOW_ENABLE_GRAPHVIZ`, `COREFLOW_ENABLE_SAT`, `COREFLOW_WARNINGS_AS_ERRORS`.
