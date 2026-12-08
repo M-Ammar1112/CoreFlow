@@ -1,0 +1,25 @@
+build/
+runs/
+.cache/
+compile_commands.json
+*.o
+*.vcd
+build*/
+cmake-build-*/
+CMakeUserPresets.json
+Testing/
+*.log
+*.a
+*.so
+*.out
+*.obj
+*.dSYM/
+.vscode/
+.idea/
+.vs/
+.claude/
+.DS_Store
+*.swp
+*~
+# generated run output
+runs/

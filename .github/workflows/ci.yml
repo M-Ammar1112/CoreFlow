@@ -1,0 +1,26 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc,   cxx: g++,     gen: Ninja,            type: Release}
+          - {cc: clang, cxx: clang++, gen: Ninja,            type: Release}
+          - {cc: gcc,   cxx: g++,     gen: "Unix Makefiles", type: Debug}
+          - {cc: clang, cxx: clang++, gen: Ninja,            type: Debug, san: "ON"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build iverilog graphviz clang
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "${{ matrix.gen }}" -DCMAKE_BUILD_TYPE=${{ matrix.type }}
+          -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCOREFLOW_WARNINGS_AS_ERRORS=ON -DCOREFLOW_ENABLE_SANITIZERS=${{ matrix.san || 'OFF' }}
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j

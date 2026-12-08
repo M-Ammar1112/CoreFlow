@@ -1,0 +1,6 @@
+Checks: >
+  -*,bugprone-*,performance-*,modernize-use-nullptr,modernize-use-override,
+  readability-container-size-empty,readability-redundant-*,
+  -bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions
+WarningsAsErrors: ''
+HeaderFilterRegex: 'include/coreflow/.*'

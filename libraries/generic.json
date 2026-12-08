@@ -1,0 +1,18 @@
+{
+  "name": "generic",
+  "description": "CoreFlow built-in generic gate library",
+  "disclaimer": "Area (relative to NAND2 = 1.0) and delay (arbitrary time units) values are ILLUSTRATIVE ESTIMATES, not characterised silicon data.",
+  "area_unit": "relative (NAND2 = 1.0)",
+  "delay_unit": "arbitrary units",
+  "cells": [
+    { "name": "BUF",   "inputs": ["A"],           "output": "Y", "function": "A",             "area": 1.00, "delay": 0.20 },
+    { "name": "NOT",   "inputs": ["A"],           "output": "Y", "function": "~A",            "area": 0.67, "delay": 0.10 },
+    { "name": "AND2",  "inputs": ["A", "B"],      "output": "Y", "function": "A & B",         "area": 1.33, "delay": 0.25 },
+    { "name": "OR2",   "inputs": ["A", "B"],      "output": "Y", "function": "A | B",         "area": 1.33, "delay": 0.25 },
+    { "name": "NAND2", "inputs": ["A", "B"],      "output": "Y", "function": "~(A & B)",      "area": 1.00, "delay": 0.12 },
+    { "name": "NOR2",  "inputs": ["A", "B"],      "output": "Y", "function": "~(A | B)",      "area": 1.00, "delay": 0.14 },
+    { "name": "XOR2",  "inputs": ["A", "B"],      "output": "Y", "function": "A ^ B",         "area": 2.33, "delay": 0.30 },
+    { "name": "XNOR2", "inputs": ["A", "B"],      "output": "Y", "function": "~(A ^ B)",      "area": 2.33, "delay": 0.30 },
+    { "name": "MUX2",  "inputs": ["A", "B", "S"], "output": "Y", "function": "S ? B : A",     "area": 2.33, "delay": 0.28 }
+  ]
+}

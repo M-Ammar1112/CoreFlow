@@ -1,0 +1,22 @@
+design:
+  name: full_adder
+  top: full_adder
+  sources:
+    - examples/full_adder.v
+
+synthesis:
+  strategy: hybrid
+  objective: area
+  max_iterations: 10
+
+technology:
+  library: generic
+
+verification:
+  enabled: true
+  mode: auto
+  random_vectors: 1000
+  seed: 42
+
+output:
+  directory: runs/full_adder

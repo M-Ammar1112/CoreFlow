@@ -1,0 +1,52 @@
+#pragma once
+// OpenLane-inspired configuration (YAML / JSON) with strict validation.
+#include <string>
+#include <vector>
+
+#include "coreflow/synthesis/strategies.hpp"
+
+namespace coreflow {
+
+struct Config {
+    struct Design {
+        std::string name;  // defaults to the top module name
+        std::string top;   // empty = auto-detect
+        std::vector<std::string> sources;
+    } design;
+    struct Synthesis {
+        Strategy strategy = Strategy::Hybrid;
+        Objective objective = Objective::Area;
+        int maxIterations = 10;
+    } synthesis;
+    OptimizationOptions optimization;
+    struct Technology {
+        std::string library = "generic";
+    } technology;
+    struct Verification {
+        bool enabled = true;
+        std::string mode = "auto";  // auto | exhaustive | random
+        uint64_t randomVectors = 1000;
+        uint64_t seed = 42;
+        unsigned exhaustiveLimit = 18;
+        bool formal = true;  // BDD proof (lowered network vs mapped netlist)
+        bool sat = false;    // additionally run the SAT miter check
+        uint64_t satDecisionLimit = 2000000;
+    } verification;
+    struct Output {
+        std::string directory;  // empty = runs/<design name>
+        bool generateGraphs = true;
+        bool generateHtml = true;
+    } output;
+    bool verbose = false;
+
+    /// Parses and validates a configuration tree. Collects every problem and throws CoreFlowError with all of
+    /// them.
+    static Config fromJson(const Json& j);
+    static Config fromYamlText(const std::string& text);
+    static Config fromFile(const std::string& path);
+    [[nodiscard]] Json toJson() const;
+    /// Semantic validation (ranges, enumerations); throws CoreFlowError listing all problems.
+    void validate() const;
+};
+
+}  // namespace coreflow

@@ -1,0 +1,10 @@
+{
+  "name": "nor",
+  "description": "NOR2-only library: every function is decomposed into 2-input NOR gates (inverters are NOR2 with tied inputs)",
+  "disclaimer": "Area (relative to NAND2 = 1.0) and delay (arbitrary time units) values are ILLUSTRATIVE ESTIMATES, not characterised silicon data.",
+  "area_unit": "relative (NAND2 = 1.0)",
+  "delay_unit": "arbitrary units",
+  "cells": [
+    { "name": "NOR2", "inputs": ["A", "B"], "output": "Y", "function": "~(A | B)", "area": 1.00, "delay": 0.14 }
+  ]
+}

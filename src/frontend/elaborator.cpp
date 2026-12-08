@@ -1,0 +1,1146 @@
+#include "coreflow/frontend/elaborator.hpp"
+
+#include <algorithm>
+#include <deque>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+
+#include "coreflow/ir/builder.hpp"
+
+namespace coreflow::frontend {
+using namespace ast;
+
+namespace {
+
+enum DriverKind : uint8_t { DrvNone = 0, DrvAssign, DrvAlways, DrvInstance };
+
+struct Signal {
+    int id = 0;
+    std::string name, full;
+    int msb = 0, lsb = 0, width = 1;
+    bool isVector = false;
+    Direction dir = Direction::None;
+    NetKind net = NetKind::None;
+    bool isTopPort = false;
+    SourceLoc loc;
+    std::vector<NodeId> bits;  // index = bit offset from the LSB
+    std::vector<uint8_t> driver;
+    std::vector<SourceLoc> driverLoc;
+    std::vector<uint8_t> read;
+    std::vector<NodeId> sourceNode;  // value seen by readers (placeholder or Input)
+};
+
+struct Ctx {
+    const Module* mod = nullptr;
+    std::string prefix;
+    std::map<std::string, int64_t> params;
+    std::map<std::string, int> sigs;  // local name -> signal id
+    const Instance* inst = nullptr;
+};
+
+using BitKey = std::pair<int, int>;  // (signal id, bit offset)
+using State = std::map<BitKey, NodeId>;
+
+struct BitRef {
+    int sig;
+    int off;
+};
+
+class Elaborator {
+  public:
+    Elaborator(const Design& d, Diagnostics& diag) : design_(d), diag_(diag), b_(net_, RuleSet::lowering()) {}
+
+    ElabResult run(const std::string& topName) {
+        const Module* top = design_.find(topName);
+        if (!top) {
+            diag_.error({}, "top module '" + topName + "' not found");
+            diag_.throwIfErrors();
+        }
+        net_.setModuleName(top->name);
+        Ctx* ctx = elabModule(*top, "", nullptr, nullptr, 0, true);
+        // Top-level checks and output creation
+        if (ctx) finishTop(*ctx);
+        if (!diag_.hasErrors()) checkUndriven();  // avoid cascades after a primary error
+        if (!diag_.hasErrors()) {
+            auto cyc = net_.findCycle();
+            if (!cyc.empty()) {
+                std::string path;
+                for (size_t i = 0; i < cyc.size() && i < 12; ++i) {
+                    std::string_view nm = net_.name(cyc[i]);
+                    if (!nm.empty()) path += (path.empty() ? "" : " -> ") + std::string(nm);
+                }
+                if (cyc.size() > 12) path += " -> ...";
+                diag_.error(net_.node(cyc[0]).loc.valid() ? net_.node(cyc[0]).loc : top->loc,
+                            "combinational loop detected: " + path);
+            }
+        }
+        diag_.throwIfErrors();
+        ElabResult r;
+        r.top = top->name;
+        r.network = bypassBuffers(net_);
+        r.network.setModuleName(top->name);
+        r.network.ports() = ports_;
+        return r;
+    }
+
+  private:
+    // ================================================================== constants
+    std::optional<int64_t> tryConst(const Ctx& c, const Expr& e) const {
+        switch (e.kind) {
+            case ExprKind::Number:
+                return static_cast<int64_t>(e.value);
+            case ExprKind::Ident: {
+                auto it = c.params.find(e.name);
+                if (it == c.params.end()) return std::nullopt;
+                return it->second;
+            }
+            case ExprKind::Unary: {
+                auto a = tryConst(c, *e.ops[0]);
+                if (!a) return std::nullopt;
+                switch (e.uop) {
+                    case UnaryOp::Plus:
+                        return a;
+                    case UnaryOp::Minus:
+                        return -*a;
+                    case UnaryOp::BitNot:
+                        return ~*a;
+                    case UnaryOp::LogicNot:
+                        return *a == 0;
+                    default:
+                        return std::nullopt;
+                }
+            }
+            case ExprKind::Binary: {
+                auto a = tryConst(c, *e.ops[0]);
+                auto b = tryConst(c, *e.ops[1]);
+                if (!a || !b) return std::nullopt;
+                int64_t x = *a, y = *b;
+                switch (e.bop) {
+                    case BinaryOp::Add:
+                        return x + y;
+                    case BinaryOp::Sub:
+                        return x - y;
+                    case BinaryOp::Mul:
+                        return x * y;
+                    case BinaryOp::Div:
+                        if (y == 0) return std::nullopt;
+                        return x / y;
+                    case BinaryOp::Mod:
+                        if (y == 0) return std::nullopt;
+                        return x % y;
+                    case BinaryOp::Pow: {
+                        int64_t r = 1;
+                        for (int64_t i = 0; i < y && i < 64; ++i) r *= x;
+                        return r;
+                    }
+                    case BinaryOp::BitAnd:
+                        return x & y;
+                    case BinaryOp::BitOr:
+                        return x | y;
+                    case BinaryOp::BitXor:
+                        return x ^ y;
+                    case BinaryOp::LogicAnd:
+                        return (x != 0) && (y != 0);
+                    case BinaryOp::LogicOr:
+                        return (x != 0) || (y != 0);
+                    case BinaryOp::Eq:
+                    case BinaryOp::CaseEq:
+                        return x == y;
+                    case BinaryOp::Neq:
+                    case BinaryOp::CaseNeq:
+                        return x != y;
+                    case BinaryOp::Lt:
+                        return x < y;
+                    case BinaryOp::Le:
+                        return x <= y;
+                    case BinaryOp::Gt:
+                        return x > y;
+                    case BinaryOp::Ge:
+                        return x >= y;
+                    case BinaryOp::Shl:
+                        return y >= 63 ? 0 : x << y;
+                    case BinaryOp::Shr:
+                        return y >= 63 ? 0 : static_cast<int64_t>(static_cast<uint64_t>(x) >> y);
+                    default:
+                        return std::nullopt;
+                }
+            }
+            case ExprKind::Ternary: {
+                auto s = tryConst(c, *e.ops[0]);
+                if (!s) return std::nullopt;
+                return tryConst(c, *e.ops[*s ? 1 : 2]);
+            }
+            default:
+                return std::nullopt;
+        }
+    }
+
+    std::optional<int64_t> requireConst(const Ctx& c, const Expr& e, const char* what) {
+        auto v = tryConst(c, e);
+        if (!v)
+            diag_.error(
+                e.loc, std::string(what) + " must be a constant expression, found '" + exprToString(e) + "'");
+        return v;
+    }
+
+    // ================================================================== signals
+    static std::string bitName(const Signal& s, int off) {
+        if (!s.isVector) return s.full;
+        int idx = s.msb >= s.lsb ? s.lsb + off : s.lsb - off;
+        return s.full + "[" + std::to_string(idx) + "]";
+    }
+    int offsetOf(const Signal& s, int64_t index) const {  // -1 when out of range
+        int64_t off = s.msb >= s.lsb ? index - s.lsb : s.lsb - index;
+        if (!s.isVector) return index == 0 ? 0 : -1;
+        return (off >= 0 && off < s.width) ? static_cast<int>(off) : -1;
+    }
+
+    void buildSignals(Ctx& c, bool isTop) {
+        const Module& m = *c.mod;
+        // parameters (defaults, then overrides were applied by the caller before this call)
+        for (const Decl& d : m.decls) {
+            auto it = c.sigs.find(d.name);
+            if (it == c.sigs.end()) {
+                Signal s;
+                s.id = static_cast<int>(sigs_.size());
+                s.name = d.name;
+                s.full = c.prefix + d.name;
+                s.loc = d.loc;
+                s.dir = d.dir;
+                s.net = d.net;
+                if (d.isSigned)
+                    diag_.error(d.loc, "signed declaration of '" + d.name +
+                                           "' is not supported (unsigned arithmetic only)");
+                if (d.msb) {
+                    auto hi = requireConst(c, *d.msb, "range bound");
+                    auto lo = requireConst(c, *d.lsb, "range bound");
+                    if (hi && lo) {
+                        s.msb = static_cast<int>(*hi);
+                        s.lsb = static_cast<int>(*lo);
+                        s.width = std::abs(s.msb - s.lsb) + 1;
+                        s.isVector = true;
+                        if (s.width > 4096) {
+                            diag_.error(d.loc, "vector '" + d.name + "' is too wide");
+                            s.width = 1;
+                            s.isVector = false;
+                            s.msb = s.lsb = 0;
+                        }
+                    }
+                }
+                sigs_.push_back(std::move(s));
+                c.sigs[d.name] = sigs_.back().id;
+                if (d.dir == Direction::Inout)
+                    diag_.error(d.loc, "inout port '" + d.name + "' is not supported");
+            } else {
+                Signal& s = sigs_[static_cast<size_t>(it->second)];
+                if (d.dir != Direction::None) {
+                    if (s.dir != Direction::None)
+                        diag_.error(d.loc, "port '" + d.name + "' is declared more than once");
+                    s.dir = d.dir;
+                } else if (d.net != NetKind::None && s.net != NetKind::None && d.msb == nullptr && !d.init) {
+                    diag_.error(d.loc, "signal '" + d.name + "' is declared more than once");
+                } else if (d.dir == Direction::None && s.dir == Direction::None && d.net != NetKind::None &&
+                           s.net != NetKind::None) {
+                    diag_.error(d.loc, "signal '" + d.name + "' is declared more than once");
+                }
+                if (d.net != NetKind::None) s.net = d.net;
+                if (d.msb) {
+                    auto hi = requireConst(c, *d.msb, "range bound");
+                    auto lo = requireConst(c, *d.lsb, "range bound");
+                    if (hi && lo) {
+                        int nm = static_cast<int>(*hi), nl = static_cast<int>(*lo);
+                        if (s.isVector && (nm != s.msb || nl != s.lsb))
+                            diag_.error(d.loc, "conflicting range declarations for '" + d.name + "'");
+                        s.msb = nm;
+                        s.lsb = nl;
+                        s.width = std::abs(nm - nl) + 1;
+                        s.isVector = true;
+                    }
+                }
+            }
+        }
+        for (const std::string& p : m.portOrder) {
+            auto it = c.sigs.find(p);
+            if (it == c.sigs.end() || sigs_[static_cast<size_t>(it->second)].dir == Direction::None)
+                diag_.error(m.loc,
+                            "port '" + p + "' of module '" + m.name + "' has no direction declaration");
+        }
+        // bit storage + placeholders
+        std::vector<int> ids;
+        for (auto& kv : c.sigs) ids.push_back(kv.second);
+        std::sort(ids.begin(), ids.end());
+        std::map<std::string, int> portPos;
+        for (size_t i = 0; i < m.portOrder.size(); ++i) portPos[m.portOrder[i]] = static_cast<int>(i);
+        // top inputs are created in port order so the network input order follows the declaration
+        std::vector<int> order = ids;
+        if (isTop)
+            std::stable_sort(order.begin(), order.end(), [&](int a, int bb) {
+                auto pa = portPos.find(sigs_[static_cast<size_t>(a)].name),
+                     pb = portPos.find(sigs_[static_cast<size_t>(bb)].name);
+                int ia = pa == portPos.end() ? 1 << 20 : pa->second,
+                    ib = pb == portPos.end() ? 1 << 20 : pb->second;
+                return ia < ib;
+            });
+        for (int id : order) {
+            Signal& s = sigs_[static_cast<size_t>(id)];
+            s.bits.assign(static_cast<size_t>(s.width), kInvalidNode);
+            s.driver.assign(static_cast<size_t>(s.width), DrvNone);
+            s.driverLoc.assign(static_cast<size_t>(s.width), SourceLoc{});
+            s.read.assign(static_cast<size_t>(s.width), 0);
+            s.isTopPort = isTop && s.dir != Direction::None;
+            for (int o = 0; o < s.width; ++o) {
+                if (isTop && s.dir == Direction::Input) {
+                    s.bits[static_cast<size_t>(o)] = net_.addInput(bitName(s, o), s.loc);
+                    s.driver[static_cast<size_t>(o)] = DrvInstance;  // driven by the environment
+                } else {
+                    NodeId buf =
+                        net_.addGate(NodeType::Buffer, std::span<const NodeId>(&kInvalidNode, 1), s.loc);
+                    net_.setName(buf, bitName(s, o));
+                    s.bits[static_cast<size_t>(o)] = buf;
+                }
+            }
+        }
+        if (isTop) {
+            for (const std::string& p : m.portOrder) {
+                auto it = c.sigs.find(p);
+                if (it == c.sigs.end()) continue;
+                const Signal& s = sigs_[static_cast<size_t>(it->second)];
+                PortInfo pi;
+                pi.name = s.name;
+                pi.isInput = s.dir == Direction::Input;
+                pi.isVector = s.isVector;
+                pi.width = s.width;
+                pi.msb = s.msb;
+                pi.lsb = s.lsb;
+                ports_.push_back(pi);
+            }
+        }
+    }
+
+    void finishTop(Ctx& c) {
+        for (const std::string& p : c.mod->portOrder) {
+            auto it = c.sigs.find(p);
+            if (it == c.sigs.end()) continue;
+            Signal& s = sigs_[static_cast<size_t>(it->second)];
+            if (s.dir != Direction::Output) continue;
+            for (int o = 0; o < s.width; ++o)
+                net_.addOutput(bitName(s, o), s.bits[static_cast<size_t>(o)], s.loc);
+        }
+    }
+
+    NodeId readBit(Signal& s, int off) {
+        s.read[static_cast<size_t>(off)] = 1;
+        if (readSet_) readSet_->insert(s.name);
+        if (curState_) {
+            auto it = curState_->find({s.id, off});
+            if (it != curState_->end()) return it->second;
+        }
+        return s.bits[static_cast<size_t>(off)];
+    }
+
+    void drive(Signal& s, int off, NodeId value, DriverKind kind, SourceLoc loc) {
+        size_t o = static_cast<size_t>(off);
+        if (s.dir == Direction::Input && kind != DrvInstance) {
+            diag_.error(loc, "cannot assign to input port '" + s.name + "'");
+            return;
+        }
+        if (s.driver[o] != DrvNone) {
+            diag_.error(loc, "multiple drivers for '" + bitName(s, off) + "'");
+            if (s.driverLoc[o].valid()) diag_.note(s.driverLoc[o], "previous driver is here");
+            return;
+        }
+        s.driver[o] = kind;
+        s.driverLoc[o] = loc;
+        net_.setFanin(s.bits[o], 0, value);
+    }
+
+    void checkUndriven() {
+        for (Signal& s : sigs_) {
+            if (s.bits.empty()) continue;
+            for (int o = 0; o < s.width; ++o) {
+                size_t i = static_cast<size_t>(o);
+                if (s.driver[i] != DrvNone) continue;
+                bool isOutput = s.isTopPort && s.dir == Direction::Output;
+                if (isOutput)
+                    diag_.error(s.loc, "output '" + bitName(s, o) + "' is never driven");
+                else if (s.read[i] || s.dir == Direction::Output)
+                    diag_.error(s.loc, "signal '" + bitName(s, o) + "' is used but never driven");
+                else
+                    diag_.warning(s.loc, "signal '" + bitName(s, o) + "' is never driven (and unused)");
+                net_.setFanin(s.bits[i], 0, net_.addConst(false));  // keep the graph well formed
+            }
+        }
+    }
+
+    // ================================================================== bit-vector helpers
+    using Bits = std::vector<NodeId>;
+    NodeId c0() { return net_.addConst(false); }
+    NodeId c1() { return net_.addConst(true); }
+    NodeId reduce(NodeType op, const Bits& v) {
+        if (v.empty()) return op == NodeType::And ? c1() : c0();
+        Bits cur = v;
+        while (cur.size() > 1) {
+            Bits next;
+            for (size_t i = 0; i + 1 < cur.size(); i += 2) next.push_back(b_.mk(op, cur[i], cur[i + 1]));
+            if (cur.size() % 2) next.push_back(cur.back());
+            cur = std::move(next);
+        }
+        return cur[0];
+    }
+    NodeId reduceOr(const Bits& v) { return reduce(NodeType::Or, v); }
+    Bits notBits(const Bits& v) {
+        Bits r;
+        for (NodeId x : v) r.push_back(b_.mkNot(x));
+        return r;
+    }
+    Bits bitwise(NodeType op, const Bits& a, const Bits& bb) {
+        Bits r;
+        for (size_t i = 0; i < a.size(); ++i) r.push_back(b_.mk(op, a[i], bb[i]));
+        return r;
+    }
+    Bits addBits(const Bits& a, const Bits& bb, NodeId cin) {
+        Bits sum;
+        NodeId carry = cin;
+        for (size_t i = 0; i < a.size(); ++i) {
+            NodeId p = b_.mkXor(a[i], bb[i]);
+            sum.push_back(b_.mkXor(p, carry));
+            if (i + 1 < a.size()) carry = b_.mkOr(b_.mkAnd(a[i], bb[i]), b_.mkAnd(carry, p));
+        }
+        return sum;
+    }
+    NodeId eqBits(const Bits& a, const Bits& bb) {
+        Bits x;
+        for (size_t i = 0; i < a.size(); ++i) x.push_back(b_.mk(NodeType::Xnor, a[i], bb[i]));
+        return reduce(NodeType::And, x);
+    }
+    NodeId ltBits(const Bits& a, const Bits& bb) {  // unsigned a < b, ripple from the LSB
+        NodeId lt = c0();
+        for (size_t i = 0; i < a.size(); ++i) lt = b_.mkMux(b_.mkXor(a[i], bb[i]), lt, bb[i]);
+        return lt;
+    }
+    Bits muxBits(NodeId sel, const Bits& f, const Bits& t) {
+        Bits r;
+        for (size_t i = 0; i < f.size(); ++i) r.push_back(b_.mkMux(sel, f[i], t[i]));
+        return r;
+    }
+
+    // ================================================================== expressions
+    Signal* lookup(Ctx& c, const std::string& name, SourceLoc loc, bool report = true) {
+        auto it = c.sigs.find(name);
+        if (it == c.sigs.end()) {
+            if (report) diag_.error(loc, "undeclared signal '" + name + "'");
+            return nullptr;
+        }
+        return &sigs_[static_cast<size_t>(it->second)];
+    }
+
+    int selfWidth(Ctx& c, const Expr& e) {
+        switch (e.kind) {
+            case ExprKind::Number:
+                return e.width ? e.width : 32;
+            case ExprKind::Ident: {
+                auto it = c.sigs.find(e.name);
+                if (it != c.sigs.end()) return sigs_[static_cast<size_t>(it->second)].width;
+                return 32;  // parameter (or undeclared, reported during evaluation)
+            }
+            case ExprKind::BitSelect:
+                return 1;
+            case ExprKind::PartSelect: {
+                auto hi = tryConst(c, *e.ops[0]), lo = tryConst(c, *e.ops[1]);
+                if (!hi || !lo) return 1;
+                return static_cast<int>(std::abs(*hi - *lo)) + 1;
+            }
+            case ExprKind::Unary:
+                switch (e.uop) {
+                    case UnaryOp::Plus:
+                    case UnaryOp::Minus:
+                    case UnaryOp::BitNot:
+                        return selfWidth(c, *e.ops[0]);
+                    default:
+                        return 1;
+                }
+            case ExprKind::Binary:
+                switch (e.bop) {
+                    case BinaryOp::Eq:
+                    case BinaryOp::Neq:
+                    case BinaryOp::CaseEq:
+                    case BinaryOp::CaseNeq:
+                    case BinaryOp::Lt:
+                    case BinaryOp::Le:
+                    case BinaryOp::Gt:
+                    case BinaryOp::Ge:
+                    case BinaryOp::LogicAnd:
+                    case BinaryOp::LogicOr:
+                        return 1;
+                    case BinaryOp::Shl:
+                    case BinaryOp::Shr:
+                    case BinaryOp::Ashl:
+                    case BinaryOp::Ashr:
+                        return selfWidth(c, *e.ops[0]);
+                    default:
+                        return std::max(selfWidth(c, *e.ops[0]), selfWidth(c, *e.ops[1]));
+                }
+            case ExprKind::Ternary:
+                return std::max(selfWidth(c, *e.ops[1]), selfWidth(c, *e.ops[2]));
+            case ExprKind::Concat: {
+                int w = 0;
+                for (const auto& o : e.ops) w += selfWidth(c, *o);
+                return w;
+            }
+            case ExprKind::Replicate: {
+                auto n = tryConst(c, *e.ops[0]);
+                return (n && *n >= 0 ? static_cast<int>(*n) : 1) * selfWidth(c, *e.ops[1]);
+            }
+        }
+        return 1;
+    }
+
+    Bits constBits(uint64_t v, int selfW, size_t W) {
+        Bits r;
+        for (size_t i = 0; i < W; ++i)
+            r.push_back((static_cast<int>(i) < selfW && i < 64 && ((v >> i) & 1)) ? c1() : c0());
+        return r;
+    }
+
+    /// Evaluates `e` in a context of `W` bits (result has exactly W bits, zero-extended or truncated).
+    Bits eval(Ctx& c, const Expr& e, size_t W) {
+        switch (e.kind) {
+            case ExprKind::Number:
+                if (e.isSigned) diag_.error(e.loc, "signed literals are not supported");
+                return constBits(e.value, e.width ? e.width : 32, W);
+            case ExprKind::Ident: {
+                auto pit = c.params.find(e.name);
+                if (pit != c.params.end() && !c.sigs.count(e.name))
+                    return constBits(static_cast<uint64_t>(pit->second), 32, W);
+                Signal* s = lookup(c, e.name, e.loc);
+                if (!s) return Bits(W, c0());
+                Bits v;
+                for (int o = 0; o < s->width; ++o) v.push_back(readBit(*s, o));
+                return resizeTo(std::move(v), W);
+            }
+            case ExprKind::BitSelect: {
+                Signal* s = lookup(c, e.name, e.loc);
+                auto idx = requireConst(c, *e.ops[0], "bit-select index");
+                if (!s || !idx) return Bits(W, c0());
+                int off = offsetOf(*s, *idx);
+                if (off < 0) {
+                    diag_.error(e.loc, "bit-select index " + std::to_string(*idx) + " is out of range for '" +
+                                           e.name + "'");
+                    return Bits(W, c0());
+                }
+                Bits v{readBit(*s, off)};
+                return resizeTo(std::move(v), W);
+            }
+            case ExprKind::PartSelect: {
+                Signal* s = lookup(c, e.name, e.loc);
+                auto hi = requireConst(c, *e.ops[0], "part-select bound");
+                auto lo = requireConst(c, *e.ops[1], "part-select bound");
+                if (!s || !hi || !lo) return Bits(W, c0());
+                if ((s->msb >= s->lsb) != (*hi >= *lo) && *hi != *lo) {
+                    diag_.error(e.loc,
+                                "part-select direction does not match the declaration of '" + e.name + "'");
+                    return Bits(W, c0());
+                }
+                int a = offsetOf(*s, *hi), bb = offsetOf(*s, *lo);
+                if (a < 0 || bb < 0) {
+                    diag_.error(e.loc, "part-select is out of range for '" + e.name + "'");
+                    return Bits(W, c0());
+                }
+                Bits v;
+                for (int o = std::min(a, bb); o <= std::max(a, bb); ++o) v.push_back(readBit(*s, o));
+                return resizeTo(std::move(v), W);
+            }
+            case ExprKind::Unary:
+                return evalUnary(c, e, W);
+            case ExprKind::Binary:
+                return evalBinary(c, e, W);
+            case ExprKind::Ternary: {
+                Bits cond = eval(c, *e.ops[0], static_cast<size_t>(selfWidth(c, *e.ops[0])));
+                NodeId sel = reduceOr(cond);
+                Bits t = eval(c, *e.ops[1], W), f = eval(c, *e.ops[2], W);
+                return muxBits(sel, f, t);
+            }
+            case ExprKind::Concat: {
+                Bits v;
+                for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) {  // last item is the LSB part
+                    Bits part = eval(c, **it, static_cast<size_t>(selfWidth(c, **it)));
+                    v.insert(v.end(), part.begin(), part.end());
+                }
+                return resizeTo(std::move(v), W);
+            }
+            case ExprKind::Replicate: {
+                auto n = requireConst(c, *e.ops[0], "replication count");
+                if (!n) return Bits(W, c0());
+                if (*n <= 0) {
+                    diag_.error(e.loc, "replication count must be positive");
+                    return Bits(W, c0());
+                }
+                Bits inner = eval(c, *e.ops[1], static_cast<size_t>(selfWidth(c, *e.ops[1])));
+                Bits v;
+                for (int64_t i = 0; i < *n; ++i) v.insert(v.end(), inner.begin(), inner.end());
+                return resizeTo(std::move(v), W);
+            }
+        }
+        return Bits(W, c0());
+    }
+    Bits resizeTo(Bits v, size_t W) {
+        v.resize(W, c0());
+        return v;
+    }
+
+    Bits evalUnary(Ctx& c, const Expr& e, size_t W) {
+        const Expr& a = *e.ops[0];
+        switch (e.uop) {
+            case UnaryOp::Plus:
+                return eval(c, a, W);
+            case UnaryOp::BitNot:
+                return notBits(eval(c, a, W));
+            case UnaryOp::Minus: {
+                Bits v = notBits(eval(c, a, W));
+                return addBits(v, Bits(W, c0()), c1());
+            }
+            default:
+                break;
+        }
+        Bits v = eval(c, a, static_cast<size_t>(selfWidth(c, a)));
+        NodeId r;
+        switch (e.uop) {
+            case UnaryOp::LogicNot:
+                r = b_.mkNot(reduceOr(v));
+                break;
+            case UnaryOp::RedAnd:
+                r = reduce(NodeType::And, v);
+                break;
+            case UnaryOp::RedNand:
+                r = b_.mkNot(reduce(NodeType::And, v));
+                break;
+            case UnaryOp::RedOr:
+                r = reduceOr(v);
+                break;
+            case UnaryOp::RedNor:
+                r = b_.mkNot(reduceOr(v));
+                break;
+            case UnaryOp::RedXor:
+                r = reduce(NodeType::Xor, v);
+                break;
+            default:
+                r = b_.mkNot(reduce(NodeType::Xor, v));
+                break;
+        }
+        return resizeTo(Bits{r}, W);
+    }
+
+    Bits evalBinary(Ctx& c, const Expr& e, size_t W) {
+        const Expr& l = *e.ops[0];
+        const Expr& r = *e.ops[1];
+        switch (e.bop) {
+            case BinaryOp::Add:
+            case BinaryOp::Sub: {
+                Bits a = eval(c, l, W), bb = eval(c, r, W);
+                if (e.bop == BinaryOp::Add) return addBits(a, bb, c0());
+                return addBits(a, notBits(bb), c1());
+            }
+            case BinaryOp::BitAnd:
+                return bitwise(NodeType::And, eval(c, l, W), eval(c, r, W));
+            case BinaryOp::BitOr:
+                return bitwise(NodeType::Or, eval(c, l, W), eval(c, r, W));
+            case BinaryOp::BitXor:
+                return bitwise(NodeType::Xor, eval(c, l, W), eval(c, r, W));
+            case BinaryOp::BitXnor:
+                return bitwise(NodeType::Xnor, eval(c, l, W), eval(c, r, W));
+            case BinaryOp::LogicAnd:
+            case BinaryOp::LogicOr: {
+                NodeId a = reduceOr(eval(c, l, static_cast<size_t>(selfWidth(c, l))));
+                NodeId bb = reduceOr(eval(c, r, static_cast<size_t>(selfWidth(c, r))));
+                return resizeTo(Bits{e.bop == BinaryOp::LogicAnd ? b_.mkAnd(a, bb) : b_.mkOr(a, bb)}, W);
+            }
+            case BinaryOp::Eq:
+            case BinaryOp::Neq:
+            case BinaryOp::CaseEq:
+            case BinaryOp::CaseNeq:
+            case BinaryOp::Lt:
+            case BinaryOp::Le:
+            case BinaryOp::Gt:
+            case BinaryOp::Ge: {
+                if (e.bop == BinaryOp::CaseEq || e.bop == BinaryOp::CaseNeq)
+                    diag_.warning(e.loc, "'===' / '!==' are treated as '==' / '!=' (2-state logic)");
+                size_t Wc = static_cast<size_t>(std::max(selfWidth(c, l), selfWidth(c, r)));
+                Bits a = eval(c, l, Wc), bb = eval(c, r, Wc);
+                NodeId res;
+                switch (e.bop) {
+                    case BinaryOp::Eq:
+                    case BinaryOp::CaseEq:
+                        res = eqBits(a, bb);
+                        break;
+                    case BinaryOp::Neq:
+                    case BinaryOp::CaseNeq:
+                        res = b_.mkNot(eqBits(a, bb));
+                        break;
+                    case BinaryOp::Lt:
+                        res = ltBits(a, bb);
+                        break;
+                    case BinaryOp::Gt:
+                        res = ltBits(bb, a);
+                        break;
+                    case BinaryOp::Le:
+                        res = b_.mkNot(ltBits(bb, a));
+                        break;
+                    default:
+                        res = b_.mkNot(ltBits(a, bb));
+                        break;
+                }
+                return resizeTo(Bits{res}, W);
+            }
+            case BinaryOp::Shl:
+            case BinaryOp::Shr:
+                return evalShift(c, e, W);
+            case BinaryOp::Ashl:
+            case BinaryOp::Ashr:
+                diag_.error(e.loc,
+                            "arithmetic shifts ('<<<', '>>>') are signed operations and are not supported");
+                return Bits(W, c0());
+            case BinaryOp::Mul:
+            case BinaryOp::Div:
+            case BinaryOp::Mod:
+            case BinaryOp::Pow:
+                diag_.error(e.loc, std::string("operator '") + toString(e.bop) +
+                                       "' is not supported (only '+' and '-' arithmetic is implemented)");
+                return Bits(W, c0());
+        }
+        return Bits(W, c0());
+    }
+
+    Bits evalShift(Ctx& c, const Expr& e, size_t W) {
+        const bool left = e.bop == BinaryOp::Shl;
+        Bits a = eval(c, *e.ops[0], W);
+        if (auto k = tryConst(c, *e.ops[1])) {
+            Bits r(W, c0());
+            for (size_t i = 0; i < W; ++i) {
+                int64_t src = left ? static_cast<int64_t>(i) - *k : static_cast<int64_t>(i) + *k;
+                if (*k >= 0 && src >= 0 && src < static_cast<int64_t>(W)) r[i] = a[static_cast<size_t>(src)];
+            }
+            return r;
+        }
+        Bits amt = eval(c, *e.ops[1], static_cast<size_t>(selfWidth(c, *e.ops[1])));
+        Bits cur = a;
+        size_t stage = 0;
+        for (; stage < amt.size() && (size_t{1} << stage) < W; ++stage) {
+            size_t k = size_t{1} << stage;
+            Bits shifted(W, c0());
+            for (size_t i = 0; i < W; ++i) {
+                if (left) {
+                    if (i >= k) shifted[i] = cur[i - k];
+                } else if (i + k < W)
+                    shifted[i] = cur[i + k];
+            }
+            cur = muxBits(amt[stage], cur, shifted);
+        }
+        Bits high(amt.begin() + static_cast<long>(std::min(stage, amt.size())), amt.end());
+        if (!high.empty()) {  // shifting by >= W gives zero
+            NodeId big = reduceOr(high);
+            for (auto& bit : cur) bit = b_.mkAnd(b_.mkNot(big), bit);
+        }
+        return cur;
+    }
+
+    // ================================================================== lvalues
+    std::vector<BitRef> lvalueBits(Ctx& c, const Expr& e) {
+        std::vector<BitRef> out;
+        switch (e.kind) {
+            case ExprKind::Ident: {
+                Signal* s = lookup(c, e.name, e.loc);
+                if (!s) return out;
+                for (int o = 0; o < s->width; ++o) out.push_back({s->id, o});
+                return out;
+            }
+            case ExprKind::BitSelect: {
+                Signal* s = lookup(c, e.name, e.loc);
+                auto idx = requireConst(c, *e.ops[0], "bit-select index");
+                if (!s || !idx) return out;
+                int off = offsetOf(*s, *idx);
+                if (off < 0) {
+                    diag_.error(e.loc, "bit-select index out of range for '" + e.name + "'");
+                    return out;
+                }
+                out.push_back({s->id, off});
+                return out;
+            }
+            case ExprKind::PartSelect: {
+                Signal* s = lookup(c, e.name, e.loc);
+                auto hi = requireConst(c, *e.ops[0], "part-select bound");
+                auto lo = requireConst(c, *e.ops[1], "part-select bound");
+                if (!s || !hi || !lo) return out;
+                int a = offsetOf(*s, *hi), bb = offsetOf(*s, *lo);
+                if (a < 0 || bb < 0 || a < bb) {
+                    diag_.error(e.loc, "invalid part-select on the left-hand side for '" + e.name + "'");
+                    return out;
+                }
+                for (int o = bb; o <= a; ++o) out.push_back({s->id, o});
+                return out;
+            }
+            case ExprKind::Concat:
+                for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) {
+                    auto part = lvalueBits(c, **it);
+                    out.insert(out.end(), part.begin(), part.end());
+                }
+                return out;
+            default:
+                diag_.error(e.loc, "invalid assignment target '" + exprToString(e) + "'");
+                return out;
+        }
+    }
+
+    // ================================================================== statements
+    struct BlockCtx {
+        State state;
+        std::map<BitKey, SourceLoc> partial;
+        std::set<std::string> reads, writes;
+    };
+
+    void execStmt(Ctx& c, const Stmt& s, BlockCtx& blk) {
+        switch (s.kind) {
+            case StmtKind::Empty:
+                return;
+            case StmtKind::Block:
+                for (const auto& st : s.body) execStmt(c, *st, blk);
+                return;
+            case StmtKind::NonBlocking:
+                diag_.error(
+                    s.loc,
+                    "non-blocking assignment ('<=') indicates sequential logic, which is not supported");
+                return;
+            case StmtKind::Blocking: {
+                auto bits = lvalueBits(c, *s.lhs);
+                size_t W = std::max(bits.size(), static_cast<size_t>(selfWidth(c, *s.rhs)));
+                Bits v = eval(c, *s.rhs, W);
+                for (size_t i = 0; i < bits.size(); ++i) {
+                    Signal& sig = sigs_[static_cast<size_t>(bits[i].sig)];
+                    if (sig.net != NetKind::Reg) {
+                        diag_.error(s.loc, "procedural assignment to '" + sig.name +
+                                               "' which is not declared as 'reg'");
+                        return;
+                    }
+                    blk.state[{bits[i].sig, bits[i].off}] = v[i];
+                    blk.partial.erase({bits[i].sig, bits[i].off});
+                    blk.writes.insert(sig.name);
+                }
+                return;
+            }
+            case StmtKind::If: {
+                NodeId cond = reduceOr(eval(c, *s.cond, static_cast<size_t>(selfWidth(c, *s.cond))));
+                execBranch(
+                    c, cond, blk, s.loc, [&] { execStmt(c, *s.thenStmt, blk); },
+                    [&] {
+                        if (s.elseStmt) execStmt(c, *s.elseStmt, blk);
+                    });
+                return;
+            }
+            case StmtKind::Case:
+                execCase(c, s, blk);
+                return;
+        }
+    }
+
+    void execBranch(Ctx&, NodeId cond, BlockCtx& blk, SourceLoc loc, const std::function<void()>& thenFn,
+                    const std::function<void()>& elseFn) {
+        if (net_.type(cond) == NodeType::Constant) {  // statically decided
+            (net_.node(cond).constValue ? thenFn : elseFn)();
+            return;
+        }
+        BlockCtx pre = blk;
+        thenFn();
+        BlockCtx thenBlk = std::move(blk);
+        blk = pre;
+        elseFn();
+        BlockCtx& elseBlk = blk;
+        BlockCtx merged = pre;
+        merged.reads.insert(thenBlk.reads.begin(), thenBlk.reads.end());
+        merged.writes.insert(thenBlk.writes.begin(), thenBlk.writes.end());
+        merged.writes.insert(elseBlk.writes.begin(), elseBlk.writes.end());
+        for (auto& kv : thenBlk.partial) merged.partial.insert(kv);
+        for (auto& kv : elseBlk.partial) merged.partial.insert(kv);
+        std::set<BitKey> keys;
+        for (auto& kv : thenBlk.state) keys.insert(kv.first);
+        for (auto& kv : elseBlk.state) keys.insert(kv.first);
+        for (const BitKey& k : keys) {
+            auto ti = thenBlk.state.find(k), ei = elseBlk.state.find(k);
+            bool hasT = ti != thenBlk.state.end(), hasE = ei != elseBlk.state.end();
+            if (hasT && hasE) {
+                merged.state[k] =
+                    ti->second == ei->second ? ti->second : b_.mkMux(cond, ei->second, ti->second, loc);
+                merged.partial.erase(k);
+            } else {
+                merged.state.erase(k);
+                merged.partial.emplace(k, loc);  // assigned on one path only
+            }
+        }
+        blk = std::move(merged);
+    }
+
+    void execCase(Ctx& c, const Stmt& s, BlockCtx& blk) {
+        size_t Ws = static_cast<size_t>(selfWidth(c, *s.cond));
+        for (const auto& it : s.items)
+            for (const auto& l : it.labels) Ws = std::max(Ws, static_cast<size_t>(selfWidth(c, *l)));
+        Bits subject = eval(c, *s.cond, Ws);
+        const CaseItem* deflt = nullptr;
+        std::vector<const CaseItem*> items;
+        for (const auto& it : s.items) {
+            if (it.isDefault) {
+                if (deflt) diag_.error(it.loc, "multiple 'default' branches");
+                deflt = &it;
+            } else
+                items.push_back(&it);
+        }
+        // exhaustive constant labels behave like a default on the last item; coverage is judged on the
+        // subject's own width (unsized labels are 32 bits wide but values outside the subject's range never
+        // match)
+        const size_t Wsub = static_cast<size_t>(selfWidth(c, *s.cond));
+        if (!deflt && !items.empty() && Wsub <= 12) {
+            std::set<int64_t> seen;
+            bool allConst = true;
+            for (auto* it : items)
+                for (const auto& l : it->labels) {
+                    auto v = tryConst(c, *l);
+                    if (!v)
+                        allConst = false;
+                    else if (*v >= 0 && *v < (int64_t{1} << Wsub))
+                        seen.insert(*v);
+                }
+            if (allConst && seen.size() == (size_t{1} << Wsub)) {
+                deflt = items.back();
+                items.pop_back();
+            }
+        }
+        std::function<void(size_t)> chain = [&](size_t idx) {
+            if (idx == items.size()) {
+                if (deflt) execStmt(c, *deflt->body, blk);
+                return;
+            }
+            const CaseItem& item = *items[idx];
+            Bits matches;
+            for (const auto& l : item.labels) matches.push_back(eqBits(subject, eval(c, *l, Ws)));
+            NodeId cond = reduceOr(matches);
+            execBranch(
+                c, cond, blk, item.loc, [&] { execStmt(c, *item.body, blk); }, [&] { chain(idx + 1); });
+        };
+        chain(0);
+    }
+
+    void elabAlways(Ctx& c, const AlwaysBlock& ab) {
+        if (ab.hasEdge) {
+            diag_.error(ab.loc,
+                        "edge-sensitive 'always' block (flip-flop / sequential logic) is not supported; only "
+                        "combinational logic can be synthesised");
+            return;
+        }
+        BlockCtx blk;
+        std::set<std::string> reads;
+        curState_ = &blk.state;
+        readSet_ = &reads;
+        execStmt(c, *ab.body, blk);
+        curState_ = nullptr;
+        readSet_ = nullptr;
+        if (!ab.star) {
+            for (const auto& r : reads)
+                if (!blk.writes.count(r) && std::find(ab.level.begin(), ab.level.end(), r) == ab.level.end())
+                    diag_.warning(
+                        ab.loc,
+                        "signal '" + r + "' is read but missing from the sensitivity list; treated as @(*)");
+        }
+        std::set<std::string> reported;
+        for (const auto& [key, loc] : blk.partial) {
+            if (blk.state.count(key)) continue;
+            Signal& s = sigs_[static_cast<size_t>(key.first)];
+            if (reported.insert(s.name).second)
+                diag_.error(loc, "latch inferred for '" + s.name +
+                                     "': it is not assigned on every path through the always block");
+        }
+        for (const auto& [key, val] : blk.state)
+            drive(sigs_[static_cast<size_t>(key.first)], key.second, val, DrvAlways, ab.loc);
+    }
+
+    // ================================================================== module elaboration
+    Ctx* elabModule(const Module& m, const std::string& prefix, const Instance* inst, Ctx* parent, int depth,
+                    bool isTop) {
+        if (depth > 32) {
+            diag_.error(m.loc, "module hierarchy too deep (recursive instantiation of '" + m.name + "'?)");
+            return nullptr;
+        }
+        ctxs_.push_back(std::make_unique<Ctx>());
+        Ctx* c = ctxs_.back().get();
+        c->mod = &m;
+        c->prefix = prefix;
+        c->inst = inst;
+        // parameters: defaults, then overrides from the instantiation
+        std::vector<const ParamDecl*> overridable;
+        for (const auto& p : m.params)
+            if (!p.isLocal) overridable.push_back(&p);
+        std::map<std::string, int64_t> overrides;
+        if (inst && parent) {
+            for (size_t i = 0; i < inst->params.size(); ++i) {
+                const PortConn& pc = inst->params[i];
+                std::string pname = pc.name;
+                if (pname.empty()) {
+                    if (i >= overridable.size()) {
+                        diag_.error(pc.loc, "too many parameter overrides for module '" + m.name + "'");
+                        break;
+                    }
+                    pname = overridable[i]->name;
+                } else if (std::none_of(overridable.begin(), overridable.end(),
+                                        [&](auto* p) { return p->name == pname; })) {
+                    diag_.error(pc.loc, "module '" + m.name + "' has no parameter '" + pname + "'");
+                    continue;
+                }
+                if (auto v = requireConst(*parent, *pc.expr, "parameter override")) overrides[pname] = *v;
+            }
+        }
+        for (const auto& p : m.params) {
+            auto ov = overrides.find(p.name);
+            if (!p.isLocal && ov != overrides.end()) {
+                c->params[p.name] = ov->second;
+                continue;
+            }
+            if (auto v = requireConst(*c, *p.value, "parameter value"))
+                c->params[p.name] = *v;
+            else
+                c->params[p.name] = 0;
+        }
+        buildSignals(*c, isTop);
+
+        for (const Decl& d : m.decls)
+            if (d.init) {
+                Signal* s = lookup(*c, d.name, d.loc);
+                if (!s) continue;
+                if (s->net == NetKind::Reg) {
+                    diag_.error(d.loc, "initialiser on 'reg " + d.name + "' is not supported");
+                    continue;
+                }
+                size_t W = std::max<size_t>(static_cast<size_t>(s->width),
+                                            static_cast<size_t>(selfWidth(*c, *d.init)));
+                Bits v = eval(*c, *d.init, W);
+                for (int o = 0; o < s->width; ++o) drive(*s, o, v[static_cast<size_t>(o)], DrvAssign, d.loc);
+            }
+        for (const ContAssign& a : m.assigns) {
+            auto bits = lvalueBits(*c, *a.lhs);
+            size_t W = std::max(bits.size(), static_cast<size_t>(selfWidth(*c, *a.rhs)));
+            Bits v = eval(*c, *a.rhs, W);
+            for (size_t i = 0; i < bits.size(); ++i) {
+                Signal& s = sigs_[static_cast<size_t>(bits[i].sig)];
+                if (s.net == NetKind::Reg) {
+                    diag_.error(a.loc, "continuous assignment to 'reg " + s.name +
+                                           "' (use a wire, or assign it in an always block)");
+                    break;
+                }
+                drive(s, bits[i].off, v[i], DrvAssign, a.loc);
+            }
+        }
+        for (const AlwaysBlock& ab : m.always) elabAlways(*c, ab);
+        for (const Instance& in : m.instances) elabInstance(*c, in, depth);
+        return c;
+    }
+
+    void elabInstance(Ctx& parent, const Instance& in, int depth) {
+        const Module* cm = design_.find(in.moduleName);
+        if (!cm) {
+            diag_.error(in.loc, "module '" + in.moduleName + "' is not defined");
+            return;
+        }
+        Ctx* child = elabModule(*cm, parent.prefix + in.instName + ".", &in, &parent, depth + 1, false);
+        if (!child) return;
+        std::set<std::string> connected;
+        for (size_t i = 0; i < in.conns.size(); ++i) {
+            const PortConn& pc = in.conns[i];
+            std::string port = pc.name;
+            if (port.empty()) {
+                if (i >= cm->portOrder.size()) {
+                    diag_.error(pc.loc, "too many positional connections for module '" + cm->name + "'");
+                    break;
+                }
+                port = cm->portOrder[i];
+            }
+            auto it = child->sigs.find(port);
+            if (it == child->sigs.end() || sigs_[static_cast<size_t>(it->second)].dir == Direction::None) {
+                diag_.error(pc.loc, "module '" + cm->name + "' has no port '" + port + "'");
+                continue;
+            }
+            if (!connected.insert(port).second) {
+                diag_.error(pc.loc, "port '" + port + "' is connected more than once");
+                continue;
+            }
+            if (!pc.expr) continue;  // explicitly unconnected
+            Signal& ps = sigs_[static_cast<size_t>(it->second)];
+            if (ps.dir == Direction::Input) {
+                size_t W = std::max<size_t>(static_cast<size_t>(ps.width),
+                                            static_cast<size_t>(selfWidth(parent, *pc.expr)));
+                Bits v = eval(parent, *pc.expr, W);
+                for (int o = 0; o < ps.width; ++o)
+                    drive(ps, o, v[static_cast<size_t>(o)], DrvInstance, pc.loc);
+            } else {
+                auto lhs = lvalueBits(parent, *pc.expr);
+                if (lhs.size() < static_cast<size_t>(ps.width))
+                    diag_.warning(pc.loc, "connection to output port '" + port + "' truncates the port");
+                if (lhs.size() > static_cast<size_t>(ps.width))
+                    diag_.warning(pc.loc, "output port '" + port +
+                                              "' is narrower than its connection; upper bits are 0");
+                for (size_t i2 = 0; i2 < lhs.size(); ++i2) {
+                    Signal& ls = sigs_[static_cast<size_t>(lhs[i2].sig)];
+                    if (ls.net == NetKind::Reg) {
+                        diag_.error(pc.loc, "instance output connected to 'reg " + ls.name + "'");
+                        break;
+                    }
+                    NodeId val = i2 < static_cast<size_t>(ps.width) ? ps.bits[i2] : c0();
+                    drive(ls, lhs[i2].off, val, DrvInstance, pc.loc);
+                }
+            }
+        }
+        for (const std::string& p : cm->portOrder) {
+            auto it = child->sigs.find(p);
+            if (it == child->sigs.end()) continue;
+            const Signal& ps = sigs_[static_cast<size_t>(it->second)];
+            if (ps.dir == Direction::Input && !connected.count(p))
+                diag_.error(in.loc,
+                            "input port '" + p + "' of instance '" + in.instName + "' is not connected");
+        }
+    }
+
+    const Design& design_;
+    Diagnostics& diag_;
+    Network net_;
+    NetBuilder b_;
+    std::deque<Signal> sigs_;
+    std::vector<std::unique_ptr<Ctx>> ctxs_;
+    std::vector<PortInfo> ports_;
+    State* curState_ = nullptr;
+    std::set<std::string>* readSet_ = nullptr;
+};
+
+}  // namespace
+
+std::string findTopModule(const Design& design, Diagnostics& diag) {
+    std::set<std::string> instantiated;
+    for (const auto& m : design.modules)
+        for (const auto& i : m.instances) instantiated.insert(i.moduleName);
+    std::vector<std::string> tops;
+    for (const auto& m : design.modules)
+        if (!instantiated.count(m.name)) tops.push_back(m.name);
+    if (design.modules.empty()) {
+        diag.error({}, "no module found in the input");
+        diag.throwIfErrors();
+    }
+    if (tops.size() == 1) return tops[0];
+    std::string list;
+    for (const auto& t : tops) list += (list.empty() ? "" : ", ") + t;
+    diag.error({}, tops.empty() ? "cannot determine the top module (recursive hierarchy); use --top"
+                                : "multiple candidate top modules (" + list + "); use --top to choose one");
+    diag.throwIfErrors();
+    return {};
+}
+
+ElabResult elaborate(const Design& design, const std::string& top, Diagnostics& diag) {
+    Elaborator e(design, diag);
+    return e.run(top);
+}
+
+}  // namespace coreflow::frontend
