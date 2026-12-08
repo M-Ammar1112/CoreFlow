@@ -17,6 +17,17 @@ struct Match {
     double area = 0, delay = 0;
 };
 
+// All assignments of n (<= 3) leaves to distinct pins, written out explicitly.
+const std::vector<std::array<uint8_t, 3>>& permutations(unsigned n) {
+    static const std::vector<std::array<uint8_t, 3>> kPerms[4] = {
+        {{0, 0, 0}},
+        {{0, 0, 0}},
+        {{0, 1, 0}, {1, 0, 0}},
+        {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}},
+    };
+    return kPerms[n];
+}
+
 class MatchIndex {
   public:
     explicit MatchIndex(const Library& lib) {
@@ -24,8 +35,7 @@ class MatchIndex {
             const Cell& c = lib.cells[ci];
             const unsigned n = static_cast<unsigned>(c.numInputs());
             if (n <= 3) {
-                std::array<uint8_t, 3> p{0, 1, 2};
-                do {  // p[leaf] = pin
+                for (const auto& p : permutations(n)) {  // p[leaf] = pin
                     uint32_t tt = 0;
                     for (uint32_t m = 0; m < (1u << n); ++m) {
                         uint64_t pm = 0;
@@ -38,7 +48,7 @@ class MatchIndex {
                     mt.delay = c.delay;
                     for (unsigned l = 0; l < n; ++l) mt.pinOfLeaf[l] = p[l];
                     add(n, tt, mt);
-                } while (std::next_permutation(p.begin(), p.begin() + n));
+                }
             }
             if (n == 2) {  // inverter by tying both pins together
                 uint32_t tt = 0;
