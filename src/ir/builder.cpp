@@ -133,8 +133,7 @@ NodeId NetBuilder::mk(NodeType t, NodeId a, NodeId b, NodeId c, SourceLoc loc) {
 
 Network rebuild(const Network& src, RuleSet rules) {
     Network dst;
-    dst.setModuleName(src.moduleName());
-    dst.ports() = src.ports();
+    dst.copyInterfaceFrom(src);
     NetBuilder b(dst, rules);
     std::vector<NodeId> map(src.size(), kInvalidNode);
     for (NodeId in : src.inputs()) map[in] = dst.addInput(std::string(src.name(in)), src.node(in).loc);

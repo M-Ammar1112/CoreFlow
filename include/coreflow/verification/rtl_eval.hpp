@@ -26,6 +26,17 @@ class RtlEvaluator {
     /// One value per input port (LSB = bit 0 of the declared vector); returns one value per output port.
     [[nodiscard]] std::vector<uint64_t> eval(const std::vector<uint64_t>& inputValues) const;
 
+    /// One step of a sequential design from an explicit state (hierarchical signal name -> word; missing =
+    /// 0). `outputs` are the settled combinational outputs (transparent latches included, flip-flops show
+    /// their current state); `next` holds, for every `reg` variable, the value after one clock tick of all
+    /// edge-triggered blocks (non-blocking semantics, asynchronous resets are level-sensitive).
+    struct SeqResult {
+        std::vector<uint64_t> outputs;
+        std::map<std::string, uint64_t> next;
+    };
+    [[nodiscard]] SeqResult evalSeq(const std::vector<uint64_t>& inputValues,
+                                    const std::map<std::string, uint64_t>& state) const;
+
   private:
     struct Impl;
     const ast::Design& design_;

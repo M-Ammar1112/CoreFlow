@@ -104,7 +104,8 @@ Config Config::fromJson(const Json& j) {
         }
     }
     if (const Json* s = r.section(j, "synthesis")) {
-        r.unknownKeys(*s, "synthesis", {"strategy", "objective", "max_iterations"});
+        r.unknownKeys(*s, "synthesis", {"strategy", "objective", "max_iterations", "allow_latches"});
+        r.boolean(*s, "synthesis", "allow_latches", c.synthesis.allowLatches);
         std::string str;
         try {
             r.str(*s, "synthesis", "strategy", str);
@@ -215,6 +216,7 @@ Json Config::toJson() const {
     s["strategy"] = toString(synthesis.strategy);
     s["objective"] = toString(synthesis.objective);
     s["max_iterations"] = synthesis.maxIterations;
+    s["allow_latches"] = synthesis.allowLatches;
     j["synthesis"] = std::move(s);
     Json o = Json::object();
     for (const auto& k : kPassKeys) o[k] = optimization.passEnabled(k);

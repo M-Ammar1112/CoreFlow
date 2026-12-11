@@ -441,7 +441,28 @@ class Mapper {
         nl.library = lib_;
         nl.ports = net_.ports();
         std::vector<NetId> netOf(net_.size(), ~0u);
-        for (NodeId in : net_.inputs()) netOf[in] = nl.addInput(std::string(net_.name(in)));
+        nl.registers = net_.registers();
+        std::vector<int> regOfInput(net_.inputs().size(), -1);
+        for (size_t r = 0; r < nl.registers.size(); ++r) {
+            const Register& reg = nl.registers[r];
+            regOfInput[static_cast<size_t>(reg.qIn)] = static_cast<int>(r);
+            SeqKind kind = reg.kind == RegKind::Latch ? SeqKind::Latch
+                           : !reg.rst.valid()         ? SeqKind::Dff
+                           : reg.rstValue             ? SeqKind::DffSet
+                                                      : SeqKind::DffReset;
+            int ci = lib_->seqIndex(kind);
+            if (ci < 0)
+                throw CoreFlowError(std::string("library '") + lib_->name +
+                                    "' has no sequential cell of kind '" + toString(kind) +
+                                    "' (needed for register '" + reg.name +
+                                    "'); add it to the library's \"sequential\" section");
+            nl.regCell.push_back(static_cast<uint32_t>(ci));
+        }
+        for (size_t i = 0; i < net_.inputs().size(); ++i) {
+            NodeId in = net_.inputs()[i];
+            netOf[in] = regOfInput[i] >= 0 ? nl.addState(std::string(net_.name(in)), regOfInput[i])
+                                           : nl.addInput(std::string(net_.name(in)));
+        }
         // required nodes
         std::vector<uint8_t> need(net_.size(), 0);
         std::vector<NodeId> st;
@@ -495,16 +516,23 @@ class Mapper {
                 break;
             }
         std::vector<uint8_t> used(nl.nets.size() + 4, 0);
-        for (NodeId o : net_.outputs()) {
+        const std::vector<bool> pseudoOut = net_.pseudoOutputMask();
+        for (size_t k = 0; k < net_.outputs().size(); ++k) {
+            NodeId o = net_.outputs()[k];
             NetId nt = netOf[net_.driverOf(o)];
-            bool isCell = nl.nets[nt].kind == MappedNet::Kind::Cell;
-            if ((!isCell || used[nt]) && nl.nets[nt].kind != MappedNet::Kind::Const0 &&
-                nl.nets[nt].kind != MappedNet::Kind::Const1 && bufIdx >= 0) {
+            if (pseudoOut[k]) {  // register pins accept any net: no buffer needed
+                nl.outputs.push_back({std::string(net_.name(o)), nt, true});
+                continue;
+            }
+            const auto kind = nl.nets[nt].kind;
+            bool direct = kind == MappedNet::Kind::Cell || kind == MappedNet::Kind::State;
+            if ((!direct || used[nt]) && kind != MappedNet::Kind::Const0 && kind != MappedNet::Kind::Const1 &&
+                bufIdx >= 0) {
                 nt = nl.addCell(static_cast<uint32_t>(bufIdx), {nt});
                 used.resize(nl.nets.size() + 4, 0);
             }
             used[nt] = 1;
-            nl.outputs.push_back({std::string(net_.name(o)), nt});
+            nl.outputs.push_back({std::string(net_.name(o)), nt, false});
         }
         nl.assignNames();
         return nl;
@@ -534,8 +562,7 @@ Network legalizeForLibrary(const Network& input, const Library& lib, bool* chang
     Network src = rebuild(input, norm);
     if (!lg.needsDecomposition()) return src;
     Network dst;
-    dst.setModuleName(src.moduleName());
-    dst.ports() = src.ports();
+    dst.copyInterfaceFrom(src);
     RuleSet rs;
     rs.constFold = rs.doubleNeg = rs.strash = true;
     NetBuilder b(dst, rs);

@@ -7,6 +7,11 @@
 
 namespace coreflow::frontend {
 
+struct ElabOptions {
+    bool allowLatches =
+        true;  // infer level-sensitive latches for bits assigned on only some paths (else: error)
+};
+
 struct ElabResult {
     Network network;
     std::string top;
@@ -19,7 +24,8 @@ std::string findTopModule(const ast::Design& design, Diagnostics& diag);
 /// Semantic validation + signal elaboration + bit-level lowering of `top` (hierarchy is flattened).
 /// All problems (undeclared/undriven signals, multiple drivers, latches, loops, unsupported constructs)
 /// are reported to `diag`; FrontendError is thrown when any error was found.
-ElabResult elaborate(const ast::Design& design, const std::string& top, Diagnostics& diag);
+ElabResult elaborate(const ast::Design& design, const std::string& top, Diagnostics& diag,
+                     const ElabOptions& opts = {});
 
 /// Constant-evaluates an expression made of numbers and the given parameters (used by the RTL evaluator too).
 }  // namespace coreflow::frontend

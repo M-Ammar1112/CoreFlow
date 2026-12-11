@@ -44,6 +44,7 @@ synth options:
   --seed <n>              random seed                                (default: 42)
   --sat                   additionally run the SAT miter check
   --no-graphs / --no-html skip graph / HTML output
+  --no-latches            treat inferred latches as errors (default: map them to latch cells)
 verify options:  --top, --library, --mode auto|exhaustive|random, --vectors, --seed, --sat
 benchmark options: --objective, --library, --output <dir>, --strategies a,b,..., --no-verify
 global options:  -v/--verbose, -q/--quiet
@@ -62,8 +63,8 @@ struct Args {
 const std::set<std::string> kValueOptions = {"top",     "strategy", "objective", "library",
                                              "output",  "name",     "config",    "max-iterations",
                                              "vectors", "seed",     "mode",      "strategies"};
-const std::set<std::string> kFlagOptions = {"no-verify", "sat",   "no-graphs", "no-html",
-                                            "verbose",   "quiet", "help",      "version"};
+const std::set<std::string> kFlagOptions = {"no-verify", "sat",  "no-graphs", "no-html",   "verbose",
+                                            "quiet",     "help", "version",   "no-latches"};
 
 bool parseArgs(int argc, char** argv, int start, Args& a, std::string& err) {
     for (int i = start; i < argc; ++i) {
@@ -138,6 +139,7 @@ void applyCommon(const Args& a, Config& c) {
     if (auto* v = opt("mode")) c.verification.mode = *v;
     if (a.flags.count("no-verify")) c.verification.enabled = false;
     if (a.flags.count("sat")) c.verification.sat = true;
+    if (a.flags.count("no-latches")) c.synthesis.allowLatches = false;
     if (a.flags.count("no-graphs")) c.output.generateGraphs = false;
     if (a.flags.count("no-html")) c.output.generateHtml = false;
     if (a.flags.count("verbose")) c.verbose = true;

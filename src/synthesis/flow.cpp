@@ -9,6 +9,7 @@
 #include "coreflow/reporting/netlist_writer.hpp"
 #include "coreflow/synthesis/cost.hpp"
 #include "coreflow/utils/text.hpp"
+#include "coreflow/verification/seq_model.hpp"
 
 namespace coreflow {
 namespace {
@@ -31,17 +32,25 @@ void logResult(Logger& log, const std::string& what, const EquivResult& r) {
 void compare(VerificationSummary& v, const ast::Design& design, const std::string& top,
              const Network& lowered, const Network& impl, const Config::Verification& cfg, Logger& log) {
     SimOptions so = simOptions(cfg);
+    if (impl.isSequential())
+        v.note =
+            "Sequential design: registers are matched one-to-one by name (CoreFlow does no retiming or state "
+            "re-encoding), so equal output and next-state functions imply equal sequential behaviour from "
+            "any "
+            "common initial state. Clocks are assumed to tick together and asynchronous resets are modelled "
+            "level-sensitive, as in the synthesised cells.";
     try {
         RtlEvaluator rtl(design, top);
-        v.rtlSimulation = simulateAgainstRtl(rtl, impl, so);
+        v.rtlSimulation =
+            impl.isSequential() ? simulateSeqAgainstRtl(rtl, impl, so) : simulateAgainstRtl(rtl, impl, so);
         logResult(log, "RTL interpreter vs netlist", v.rtlSimulation);
     } catch (const CoreFlowError& e) {
         v.rtlSimulation = simulateEquivalence(lowered, impl, so);
         v.rtlSimulation.detail += std::string(" (RTL interpreter unavailable: ") + e.what() +
                                   "; compared against the lowered Boolean network instead)";
-        v.note =
-            "The independent RTL interpreter could not be used for this design, so the RTL-to-network "
-            "lowering was not independently simulated.";
+        v.note += std::string(v.note.empty() ? "" : " ") +
+                  "The independent RTL interpreter could not be used for this design, so the RTL-to-network "
+                  "lowering was not independently simulated.";
         logResult(log, "lowered network vs netlist (simulation)", v.rtlSimulation);
     }
     if (cfg.formal) {
@@ -115,7 +124,9 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
             r.topName =
                 config.design.top.empty() ? frontend::findTopModule(*r.design, diag) : config.design.top;
             log.info("elaborating top module '" + r.topName + "'");
-            frontend::ElabResult er = frontend::elaborate(*r.design, r.topName, diag);
+            frontend::ElabOptions eo;
+            eo.allowLatches = config.synthesis.allowLatches;
+            frontend::ElabResult er = frontend::elaborate(*r.design, r.topName, diag, eo);
             lowered = std::move(er.network);
         }
     } catch (const FrontendError&) {
@@ -184,10 +195,17 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
             ast::Design nd;
             frontend::parseSource(r.cellModels, "<cell models>", d2, nd);
             frontend::parseSource(r.netlistVerilog, "<netlist>", d2, nd);
-            Network reparsed = frontend::elaborate(nd, r.topName, d2).network;
-            v.reparse = checkEquivalenceBdd(r.lowered, reparsed, BddLimits{500000, 20.0});
-            if (v.reparse.status == EquivStatus::Inconclusive)
-                v.reparse = simulateEquivalence(r.lowered, reparsed, simOptions(config.verification));
+            if (r.lowered.isSequential()) {  // register names differ after re-parsing: compare behaviour over
+                                             // cycles
+                frontend::elaborate(nd, r.topName, d2);  // must elaborate cleanly
+                RtlEvaluator a(*r.design, r.topName), b(nd, r.topName);
+                v.reparse = cosimulateRtl(a, b, simOptions(config.verification));
+            } else {
+                Network reparsed = frontend::elaborate(nd, r.topName, d2).network;
+                v.reparse = checkEquivalenceBdd(r.lowered, reparsed, BddLimits{500000, 20.0});
+                if (v.reparse.status == EquivStatus::Inconclusive)
+                    v.reparse = simulateEquivalence(r.lowered, reparsed, simOptions(config.verification));
+            }
             logResult(log, "written netlist.v (re-parsed) vs lowered network", v.reparse);
         } catch (const std::exception& e) {
             v.reparse.status = EquivStatus::NotEquivalent;
@@ -232,7 +250,23 @@ VerificationSummary verifyFiles(const VerifyRequest& req, Logger& log) {
     cfg.randomVectors = req.sim.randomVectors;
     cfg.seed = req.sim.seed;
     cfg.sat = req.sat;
-    compare(v, rtl, top, lowered, implNet, cfg, log);
+    if (lowered.isSequential() || implNet.isSequential()) {
+        // the netlist's registers live inside cell instances (other names): compare behaviour over cycles
+        v.note =
+            "Sequential design: the netlist was compared with the RTL by random multi-cycle co-simulation "
+            "from the "
+            "all-zero state (state elements are not matched by name here), which is evidence, not a proof.";
+        try {
+            RtlEvaluator a(rtl, top), b(impl, top);
+            v.rtlSimulation = cosimulateRtl(a, b, simOptions(cfg));
+        } catch (const CoreFlowError& e) {
+            v.rtlSimulation.status = EquivStatus::Inconclusive;
+            v.rtlSimulation.detail = std::string("RTL interpreter unavailable: ") + e.what();
+        }
+        logResult(log, "RTL vs netlist (cycle co-simulation)", v.rtlSimulation);
+    } else {
+        compare(v, rtl, top, lowered, implNet, cfg, log);
+    }
     decideOverall(v);
     return v;
 }

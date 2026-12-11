@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
+#include <set>
+#include <tuple>
 
 #include "coreflow/utils/diagnostics.hpp"
 
@@ -17,6 +19,7 @@ constexpr uint64_t maskOf(int w) {
 struct Sig {
     int msb = 0, lsb = 0, width = 1;
     bool vec = false;
+    bool isReg = false;
     Direction dir = Direction::None;
     uint64_t value = 0;
 };
@@ -30,11 +33,21 @@ struct RtlEvaluator::Impl {
         const Module* mod;
         Params params;
         std::map<std::string, Sig> sigs;
+        // used while evaluating one clock tick of an edge-triggered block
+        bool tracking = false, deferNb = false;
+        std::set<std::pair<std::string, int>> written;
+        std::vector<std::tuple<std::string, int, uint64_t>> pending;  // deferred non-blocking updates
+    };
+
+    /// State of the registers across one step: hierarchical signal name -> word.
+    struct StateCtx {
+        const std::map<std::string, uint64_t>* in = nullptr;
+        std::map<std::string, uint64_t> next;
     };
 
     // ---- constant evaluation (parameters / ranges) uses the same word evaluator with no signals
     int64_t constant(const Scope& sc, const Expr& e) const {
-        Scope tmp{sc.mod, sc.params, {}};
+        Scope tmp{sc.mod, sc.params, {}, false, false, {}, {}};
         return static_cast<int64_t>(evalExpr(tmp, e, 64));
     }
 
@@ -286,16 +299,23 @@ struct RtlEvaluator::Impl {
         }
     }
 
-    void assign(Scope& sc, const Expr& lhs, const Expr& rhs) const {
+    void writeBit(Scope& sc, const std::string& name, int off, uint64_t bit, bool nb) const {
+        if (nb && sc.deferNb) {
+            sc.pending.emplace_back(name, off, bit);
+        } else {
+            Sig& s = sc.sigs.at(name);
+            s.value = (s.value & ~(1ull << off)) | (bit << off);
+        }
+        if (sc.tracking) sc.written.insert({name, off});
+    }
+
+    void assign(Scope& sc, const Expr& lhs, const Expr& rhs, bool nb = false) const {
         std::vector<std::pair<std::string, int>> bits;
         lvalueBits(sc, lhs, bits);
         int W = std::max<int>(static_cast<int>(bits.size()), selfWidth(sc, rhs));
         uint64_t v = evalExpr(sc, rhs, std::min(W, 64));
-        for (size_t i = 0; i < bits.size(); ++i) {
-            Sig& s = sc.sigs.at(bits[i].first);
-            uint64_t bit = i < 64 ? (v >> i) & 1 : 0;
-            s.value = (s.value & ~(1ull << bits[i].second)) | (bit << bits[i].second);
-        }
+        for (size_t i = 0; i < bits.size(); ++i)
+            writeBit(sc, bits[i].first, bits[i].second, i < 64 ? (v >> i) & 1 : 0, nb);
     }
 
     void exec(Scope& sc, const Stmt& st) const {
@@ -306,8 +326,10 @@ struct RtlEvaluator::Impl {
                 for (const auto& s : st.body) exec(sc, *s);
                 return;
             case StmtKind::Blocking:
+                assign(sc, *st.lhs, *st.rhs, false);
+                return;
             case StmtKind::NonBlocking:
-                assign(sc, *st.lhs, *st.rhs);
+                assign(sc, *st.lhs, *st.rhs, true);
                 return;
             case StmtKind::If:
                 if (evalExpr(sc, *st.cond, selfWidth(sc, *st.cond)) != 0)
@@ -339,7 +361,7 @@ struct RtlEvaluator::Impl {
     }
 
     Scope makeScope(const Module& m, const Params& overrides) const {
-        Scope sc{&m, {}, {}};
+        Scope sc{&m, {}, {}, false, false, {}, {}};
         for (const auto& p : m.params) {
             auto ov = overrides.find(p.name);
             sc.params[p.name] = (!p.isLocal && ov != overrides.end()) ? ov->second : constant(sc, *p.value);
@@ -347,6 +369,7 @@ struct RtlEvaluator::Impl {
         for (const Decl& d : m.decls) {
             Sig& s = sc.sigs[d.name];
             if (d.dir != Direction::None) s.dir = d.dir;
+            if (d.net == NetKind::Reg) s.isReg = true;
             if (d.msb) {
                 s.msb = static_cast<int>(constant(sc, *d.msb));
                 s.lsb = static_cast<int>(constant(sc, *d.lsb));
@@ -361,13 +384,19 @@ struct RtlEvaluator::Impl {
 
     /// Evaluates a module for the given input values and returns its output values.
     std::map<std::string, uint64_t> run(const Module& m, const Params& overrides,
-                                        const std::map<std::string, uint64_t>& in, int depth = 0) const {
+                                        const std::map<std::string, uint64_t>& in, int depth = 0,
+                                        StateCtx* st = nullptr, const std::string& prefix = "") const {
         if (depth > 32) throw CoreFlowError("RTL evaluator: hierarchy too deep");
         Scope sc = makeScope(m, overrides);
         for (auto& [name, s] : sc.sigs)
             if (s.dir == Direction::Input) {
                 auto it = in.find(name);
                 s.value = (it == in.end() ? 0 : it->second) & maskOf(s.width);
+            }
+        if (st)
+            for (auto& [name, s] : sc.sigs) {
+                auto it = st->in->find(prefix + name);
+                if (it != st->in->end()) s.value = it->second & maskOf(s.width);
             }
         size_t drivers = m.assigns.size() + m.always.size() + m.instances.size() + m.decls.size();
         for (size_t pass = 0; pass < drivers + 3; ++pass) {
@@ -377,11 +406,35 @@ struct RtlEvaluator::Impl {
                 if (d.init)
                     assign(sc, Expr{ExprKind::Ident, d.loc, 0, 0, false, d.name, {}, {}, {}}, *d.init);
             for (const auto& a : m.assigns) assign(sc, *a.lhs, *a.rhs);
-            for (const auto& ab : m.always) exec(sc, *ab.body);
-            for (const auto& inst : m.instances) runInstance(sc, inst, depth);
+            for (const auto& ab : m.always)
+                if (!ab.hasEdge) exec(sc, *ab.body);  // edge-triggered blocks act only at a clock tick
+            for (const auto& inst : m.instances) runInstance(sc, inst, depth, st, prefix);
             bool changed = false;
             for (auto& [n, s] : sc.sigs) changed |= before[n] != s.value;
             if (!changed) break;
+        }
+        if (st) {
+            // settled value of every variable (this is the next state of latches / held values) ...
+            for (auto& [name, s] : sc.sigs)
+                if (s.isReg) st->next[prefix + name] = s.value;
+            // ... then one clock tick of every edge-triggered block, all evaluated from the same settled
+            // values
+            for (const auto& ab : m.always) {
+                if (!ab.hasEdge) continue;
+                Scope tmp = sc;
+                tmp.tracking = tmp.deferNb = true;
+                tmp.written.clear();
+                tmp.pending.clear();
+                exec(tmp, *ab.body);
+                for (auto& [n, off, bit] : tmp.pending) {
+                    Sig& s = tmp.sigs.at(n);
+                    s.value = (s.value & ~(1ull << off)) | (bit << off);
+                }
+                for (const auto& [n, off] : tmp.written) {
+                    uint64_t& w = st->next[prefix + n];
+                    w = (w & ~(1ull << off)) | (tmp.sigs.at(n).value & (1ull << off));
+                }
+            }
         }
         std::map<std::string, uint64_t> out;
         for (auto& [name, s] : sc.sigs)
@@ -389,7 +442,8 @@ struct RtlEvaluator::Impl {
         return out;
     }
 
-    void runInstance(Scope& sc, const Instance& inst, int depth) const {
+    void runInstance(Scope& sc, const Instance& inst, int depth, StateCtx* st,
+                     const std::string& prefix) const {
         const Module* cm = design.find(inst.moduleName);
         if (!cm) throw CoreFlowError("RTL evaluator: module '" + inst.moduleName + "' not found");
         std::vector<const ParamDecl*> over;
@@ -415,7 +469,7 @@ struct RtlEvaluator::Impl {
             else
                 outs.emplace_back(port, pc.expr.get());
         }
-        auto res = run(*cm, po, in, depth + 1);
+        auto res = run(*cm, po, in, depth + 1, st, prefix + inst.instName + ".");
         for (auto& [port, expr] : outs) {
             std::vector<std::pair<std::string, int>> bits;
             lvalueBits(sc, *expr, bits);
@@ -449,6 +503,20 @@ std::vector<uint64_t> RtlEvaluator::eval(const std::vector<uint64_t>& inputValue
     auto out = impl.run(*top_, {}, in);
     std::vector<uint64_t> r;
     for (const auto& p : outputs_) r.push_back(out[p.name]);
+    return r;
+}
+
+RtlEvaluator::SeqResult RtlEvaluator::evalSeq(const std::vector<uint64_t>& inputValues,
+                                              const std::map<std::string, uint64_t>& state) const {
+    Impl impl{design_};
+    std::map<std::string, uint64_t> in;
+    for (size_t i = 0; i < inputs_.size(); ++i) in[inputs_[i].name] = inputValues[i];
+    Impl::StateCtx st;
+    st.in = &state;
+    auto out = impl.run(*top_, {}, in, 0, &st, "");
+    SeqResult r;
+    for (const auto& p : outputs_) r.outputs.push_back(out[p.name]);
+    r.next = std::move(st.next);
     return r;
 }
 

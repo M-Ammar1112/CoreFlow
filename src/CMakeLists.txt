@@ -31,6 +31,7 @@ add_library(coreflow_lib STATIC
   verification/rtl_eval.cpp
   verification/sat.cpp
   verification/equivalence.cpp
+  verification/seq_model.cpp
   reporting/netlist_writer.cpp
   reporting/reports.cpp
   reporting/run_directory.cpp

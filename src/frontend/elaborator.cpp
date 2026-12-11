@@ -50,7 +50,8 @@ struct BitRef {
 
 class Elaborator {
   public:
-    Elaborator(const Design& d, Diagnostics& diag) : design_(d), diag_(diag), b_(net_, RuleSet::lowering()) {}
+    Elaborator(const Design& d, Diagnostics& diag, const ElabOptions& opts)
+        : design_(d), diag_(diag), b_(net_, RuleSet::lowering()), opts_(opts) {}
 
     ElabResult run(const std::string& topName) {
         const Module* top = design_.find(topName);
@@ -62,6 +63,7 @@ class Elaborator {
         Ctx* ctx = elabModule(*top, "", nullptr, nullptr, 0, true);
         // Top-level checks and output creation
         if (ctx) finishTop(*ctx);
+        if (ctx && !diag_.hasErrors()) finalizeRegisters();
         if (!diag_.hasErrors()) checkUndriven();  // avoid cascades after a primary error
         if (!diag_.hasErrors()) {
             auto cyc = net_.findCycle();
@@ -794,8 +796,11 @@ class Elaborator {
 
     // ================================================================== statements
     struct BlockCtx {
-        State state;
-        std::map<BitKey, SourceLoc> partial;
+        bool seq = false;  // edge-triggered block: a path that does not assign a bit keeps its register value
+        State state;       // values seen by readers (blocking semantics)
+        State pending;     // non-blocking updates (seq blocks)
+        std::set<BitKey> nbKeys, assigned;  // bits written with '<=' / written at all
+        std::map<BitKey, NodeId> cond;      // comb blocks: condition under which the bit is assigned
         std::set<std::string> reads, writes;
     };
 
@@ -807,11 +812,14 @@ class Elaborator {
                 for (const auto& st : s.body) execStmt(c, *st, blk);
                 return;
             case StmtKind::NonBlocking:
-                diag_.error(
-                    s.loc,
-                    "non-blocking assignment ('<=') indicates sequential logic, which is not supported");
-                return;
             case StmtKind::Blocking: {
+                const bool nb = s.kind == StmtKind::NonBlocking;
+                if (nb && !blk.seq) {
+                    diag_.error(s.loc,
+                                "non-blocking assignment ('<=') in a combinational block; use '=' (or an "
+                                "edge-triggered always block)");
+                    return;
+                }
                 auto bits = lvalueBits(c, *s.lhs);
                 size_t W = std::max(bits.size(), static_cast<size_t>(selfWidth(c, *s.rhs)));
                 Bits v = eval(c, *s.rhs, W);
@@ -822,8 +830,22 @@ class Elaborator {
                                                "' which is not declared as 'reg'");
                         return;
                     }
-                    blk.state[{bits[i].sig, bits[i].off}] = v[i];
-                    blk.partial.erase({bits[i].sig, bits[i].off});
+                    const BitKey key{bits[i].sig, bits[i].off};
+                    if (blk.seq && ((nb && blk.assigned.count(key) && !blk.nbKeys.count(key)) ||
+                                    (!nb && blk.nbKeys.count(key)))) {
+                        diag_.error(
+                            s.loc,
+                            "'" + sig.name + "' is assigned with both blocking and non-blocking assignments");
+                        return;
+                    }
+                    if (nb) {
+                        blk.pending[key] = v[i];
+                        blk.nbKeys.insert(key);
+                    } else {
+                        blk.state[key] = v[i];
+                    }
+                    blk.assigned.insert(key);
+                    if (!blk.seq) blk.cond[key] = c1();
                     blk.writes.insert(sig.name);
                 }
                 return;
@@ -856,25 +878,43 @@ class Elaborator {
         elseFn();
         BlockCtx& elseBlk = blk;
         BlockCtx merged = pre;
-        merged.reads.insert(thenBlk.reads.begin(), thenBlk.reads.end());
-        merged.writes.insert(thenBlk.writes.begin(), thenBlk.writes.end());
-        merged.writes.insert(elseBlk.writes.begin(), elseBlk.writes.end());
-        for (auto& kv : thenBlk.partial) merged.partial.insert(kv);
-        for (auto& kv : elseBlk.partial) merged.partial.insert(kv);
-        std::set<BitKey> keys;
-        for (auto& kv : thenBlk.state) keys.insert(kv.first);
-        for (auto& kv : elseBlk.state) keys.insert(kv.first);
-        for (const BitKey& k : keys) {
-            auto ti = thenBlk.state.find(k), ei = elseBlk.state.find(k);
-            bool hasT = ti != thenBlk.state.end(), hasE = ei != elseBlk.state.end();
-            if (hasT && hasE) {
-                merged.state[k] =
-                    ti->second == ei->second ? ti->second : b_.mkMux(cond, ei->second, ti->second, loc);
-                merged.partial.erase(k);
-            } else {
-                merged.state.erase(k);
-                merged.partial.emplace(k, loc);  // assigned on one path only
+        auto uni = [](auto& dst, const auto& a, const auto& bb) {
+            dst.insert(a.begin(), a.end());
+            dst.insert(bb.begin(), bb.end());
+        };
+        uni(merged.reads, thenBlk.reads, elseBlk.reads);
+        uni(merged.writes, thenBlk.writes, elseBlk.writes);
+        uni(merged.nbKeys, thenBlk.nbKeys, elseBlk.nbKeys);
+        uni(merged.assigned, thenBlk.assigned, elseBlk.assigned);
+        auto mergeValues = [&](const State& T, const State& E, State& M) {
+            std::set<BitKey> keys;
+            for (auto& kv : T) keys.insert(kv.first);
+            for (auto& kv : E) keys.insert(kv.first);
+            for (const BitKey& k : keys) {
+                auto ti = T.find(k), ei = E.find(k);
+                const bool hasT = ti != T.end(), hasE = ei != E.end();
+                if (hasT && hasE) {
+                    M[k] =
+                        ti->second == ei->second ? ti->second : b_.mkMux(cond, ei->second, ti->second, loc);
+                } else if (blk.seq) {  // an unassigned path keeps the register value
+                    NodeId hold = sigs_[static_cast<size_t>(k.first)].bits[static_cast<size_t>(k.second)];
+                    NodeId tv = hasT ? ti->second : hold, ev = hasE ? ei->second : hold;
+                    M[k] = tv == ev ? tv : b_.mkMux(cond, ev, tv, loc);
+                } else {  // comb block: the value on the assigned path; the enable is tracked in `cond`
+                    M[k] = hasT ? ti->second : ei->second;
+                }
             }
+        };
+        mergeValues(thenBlk.state, elseBlk.state, merged.state);
+        mergeValues(thenBlk.pending, elseBlk.pending, merged.pending);
+        std::set<BitKey> ckeys;
+        for (auto& kv : thenBlk.cond) ckeys.insert(kv.first);
+        for (auto& kv : elseBlk.cond) ckeys.insert(kv.first);
+        for (const BitKey& k : ckeys) {
+            auto ti = thenBlk.cond.find(k), ei = elseBlk.cond.find(k);
+            NodeId ct = ti != thenBlk.cond.end() ? ti->second : c0();
+            NodeId ce = ei != elseBlk.cond.end() ? ei->second : c0();
+            merged.cond[k] = ct == ce ? ct : b_.mkMux(cond, ce, ct, loc);
         }
         blk = std::move(merged);
     }
@@ -928,11 +968,173 @@ class Elaborator {
         chain(0);
     }
 
+    // ================================================================== registers
+    struct PendingReg {
+        std::string name;
+        RegKind kind = RegKind::Dff;
+        NodeId q = kInvalidNode, d = kInvalidNode, en = kInvalidNode;  // en: latch enable
+        int qIdx = -1;
+        std::string signal;
+        int bit = 0;
+        NodeId clk = kInvalidNode;  // placeholder of the clock bit
+        bool negEdge = false;
+        bool hasRst = false, rstActiveLow = true, rstValue = false;
+        NodeId rst = kInvalidNode;
+        SourceLoc loc;
+    };
+
+    NodeId makeState(const BitKey& key, SourceLoc loc, PendingReg& r) {
+        Signal& sig = sigs_[static_cast<size_t>(key.first)];
+        r.name = bitName(sig, key.second);
+        r.signal = sig.full;
+        r.bit = key.second;
+        r.loc = loc;
+        r.q = net_.addInput(r.name + "$q", loc);
+        r.qIdx = static_cast<int>(net_.inputs().size()) - 1;
+        drive(sig, key.second, r.q, DrvAlways, loc);
+        return r.q;
+    }
+
+    static NodeId finalValue(const BlockCtx& b, const BitKey& k, NodeId hold) {
+        if (b.nbKeys.count(k)) {
+            auto it = b.pending.find(k);
+            return it != b.pending.end() ? it->second : hold;
+        }
+        auto it = b.state.find(k);
+        return it != b.state.end() ? it->second : hold;
+    }
+
+    /// `if (rst) A else B` where `rst` is one of the block's edge events: returns the reset and the normal
+    /// branch.
+    bool matchAsyncReset(const Ctx& c, const AlwaysBlock& ab, const Stmt*& resetBranch,
+                         const Stmt*& normalBranch, size_t& edgeIdx) {
+        const Stmt* st = ab.body.get();
+        while (st && st->kind == StmtKind::Block && st->body.size() == 1) st = st->body[0].get();
+        if (!st || st->kind != StmtKind::If) return false;
+        const Expr* e = st->cond.get();
+        bool high = true;  // condition true <=> the signal is 1
+        for (;;) {
+            if (e->kind == ExprKind::Unary && (e->uop == UnaryOp::LogicNot || e->uop == UnaryOp::BitNot)) {
+                high = !high;
+                e = e->ops[0].get();
+            } else {
+                break;
+            }
+        }
+        if (e->kind == ExprKind::Binary && (e->bop == BinaryOp::Eq || e->bop == BinaryOp::Neq)) {
+            auto v = tryConst(c, *e->ops[1]);
+            if (!v) return false;
+            const bool eqOne = (*v != 0) == (e->bop == BinaryOp::Eq);  // cond true <=> signal == 1
+            if (!eqOne) high = !high;
+            e = e->ops[0].get();
+        }
+        if (e->kind != ExprKind::Ident && e->kind != ExprKind::BitSelect) return false;
+        const std::string key = exprToString(*e);
+        for (size_t i = 0; i < ab.edges.size(); ++i) {
+            if (exprToString(*ab.edges[i].signal) != key) continue;
+            const bool condIsReset = high == ab.edges[i].positive;
+            resetBranch = condIsReset ? st->thenStmt.get() : st->elseStmt.get();
+            normalBranch = condIsReset ? st->elseStmt.get() : st->thenStmt.get();
+            edgeIdx = i;
+            return true;
+        }
+        return false;
+    }
+
+    std::optional<NodeId> singleBit(Ctx& c, const Expr& e, const char* what) {
+        auto bits = lvalueBits(c, e);
+        if (bits.size() != 1) {
+            diag_.error(e.loc, std::string(what) + " must be a single bit");
+            return std::nullopt;
+        }
+        return sigs_[static_cast<size_t>(bits[0].sig)].bits[static_cast<size_t>(bits[0].off)];
+    }
+
+    void runBlock(Ctx& c, const Stmt& st, BlockCtx& blk) {
+        std::set<std::string> reads;
+        curState_ = &blk.state;
+        readSet_ = &reads;
+        execStmt(c, st, blk);
+        curState_ = nullptr;
+        readSet_ = nullptr;
+    }
+
+    void elabSeqBlock(Ctx& c, const AlwaysBlock& ab) {
+        if (ab.kind == AlwaysKind::Comb || ab.kind == AlwaysKind::Latch) {
+            diag_.error(ab.loc, "edge events are not allowed in always_comb / always_latch");
+            return;
+        }
+        if (ab.edges.size() > 2) {
+            diag_.error(
+                ab.loc,
+                "more than two edge events in a sensitivity list: only one clock and one asynchronous "
+                "reset/set are supported");
+            return;
+        }
+        const Stmt *resetBranch = nullptr, *normalBranch = ab.body.get();
+        size_t rstEdge = 0;
+        const bool haveRst = ab.edges.size() == 2;
+        if (haveRst) {
+            if (!matchAsyncReset(c, ab, resetBranch, normalBranch, rstEdge)) {
+                diag_.error(
+                    ab.loc,
+                    "a block with two edge events must have the form 'if (<reset>) ... else ...' where "
+                    "<reset> tests one of them (asynchronous reset/set)");
+                return;
+            }
+            if (!resetBranch || !normalBranch) {
+                diag_.error(ab.loc, "an asynchronous reset needs both the reset branch and an else branch");
+                return;
+            }
+        }
+        const EdgeEvent& clkEv = ab.edges[haveRst ? 1 - rstEdge : 0];
+        auto clkNode = singleBit(c, *clkEv.signal, "a clock");
+        std::optional<NodeId> rstNode;
+        if (haveRst) rstNode = singleBit(c, *ab.edges[rstEdge].signal, "an asynchronous reset");
+        if (!clkNode || (haveRst && !rstNode)) return;
+
+        BlockCtx normal;
+        normal.seq = true;
+        runBlock(c, *normalBranch, normal);
+        BlockCtx rst;
+        rst.seq = true;
+        if (haveRst) runBlock(c, *resetBranch, rst);
+
+        std::set<BitKey> keys = normal.assigned;
+        keys.insert(rst.assigned.begin(), rst.assigned.end());
+        for (const BitKey& key : keys) {
+            Signal& sig = sigs_[static_cast<size_t>(key.first)];
+            const NodeId hold = sig.bits[static_cast<size_t>(key.second)];
+            PendingReg r;
+            r.kind = RegKind::Dff;
+            r.d = finalValue(normal, key, hold);
+            r.clk = *clkNode;
+            r.negEdge = !clkEv.positive;
+            if (haveRst) {
+                if (!rst.assigned.count(key)) {
+                    diag_.error(ab.loc, "register bit '" + bitName(sig, key.second) +
+                                            "' is not assigned in the asynchronous reset branch");
+                    continue;
+                }
+                NodeId rv = finalValue(rst, key, hold);
+                if (net_.type(rv) != NodeType::Constant) {
+                    diag_.error(ab.loc, "the asynchronous reset value of '" + bitName(sig, key.second) +
+                                            "' must be a constant");
+                    continue;
+                }
+                r.hasRst = true;
+                r.rst = *rstNode;
+                r.rstActiveLow = !ab.edges[rstEdge].positive;
+                r.rstValue = net_.node(rv).constValue;
+            }
+            makeState(key, ab.loc, r);
+            pending_.push_back(r);
+        }
+    }
+
     void elabAlways(Ctx& c, const AlwaysBlock& ab) {
         if (ab.hasEdge) {
-            diag_.error(ab.loc,
-                        "edge-sensitive 'always' block (flip-flop / sequential logic) is not supported; only "
-                        "combinational logic can be synthesised");
+            elabSeqBlock(c, ab);
             return;
         }
         BlockCtx blk;
@@ -949,16 +1151,112 @@ class Elaborator {
                         ab.loc,
                         "signal '" + r + "' is read but missing from the sensitivity list; treated as @(*)");
         }
-        std::set<std::string> reported;
-        for (const auto& [key, loc] : blk.partial) {
-            if (blk.state.count(key)) continue;
+        std::set<std::string> latchNames;
+        for (const BitKey& key : blk.assigned) {
             Signal& s = sigs_[static_cast<size_t>(key.first)];
-            if (reported.insert(s.name).second)
-                diag_.error(loc, "latch inferred for '" + s.name +
-                                     "': it is not assigned on every path through the always block");
+            const NodeId val = blk.state.at(key);
+            const NodeId en = blk.cond.at(key);
+            if (net_.type(en) == NodeType::Constant && net_.node(en).constValue) {
+                drive(s, key.second, val, DrvAlways, ab.loc);
+                continue;
+            }
+            if (!opts_.allowLatches || ab.kind == AlwaysKind::Comb) {
+                if (latchNames.insert(s.name).second)
+                    diag_.error(
+                        ab.loc,
+                        "latch inferred for '" + s.name +
+                            "': it is not assigned on every path through the always block" +
+                            (ab.kind == AlwaysKind::Comb ? " (always_comb must not infer latches)" : ""));
+                continue;
+            }
+            if (latchNames.insert(s.name).second)
+                diag_.warning(ab.loc, "latch inferred for '" + s.name + "'");
+            PendingReg r;
+            r.kind = RegKind::Latch;
+            r.d = val;
+            r.en = en;
+            makeState(key, ab.loc, r);
+            pending_.push_back(r);
         }
-        for (const auto& [key, val] : blk.state)
-            drive(sigs_[static_cast<size_t>(key.first)], key.second, val, DrvAlways, ab.loc);
+    }
+
+    /// Adds the D / derived clock / reset / enable pseudo-outputs and fills Network::registers().
+    void finalizeRegisters() {
+        std::map<NodeId, int> inputIdx;
+        for (size_t i = 0; i < net_.inputs().size(); ++i) inputIdx[net_.inputs()[i]] = static_cast<int>(i);
+        std::set<NodeId> stateIn;
+        for (const PendingReg& p : pending_) stateIn.insert(p.q);
+        // Follows buffers and inverters back to a primary input; `inverted` reports the net polarity.
+        auto skipBuf = [&](NodeId n) {
+            while (net_.type(n) == NodeType::Buffer) n = net_.fanin(n)[0];
+            return n;
+        };
+        auto resolve = [&](NodeId n, const char* what, SourceLoc loc,
+                           bool& inverted) -> std::optional<NodeId> {
+            inverted = false;
+            for (int guard = 0; guard < 100000; ++guard) {
+                if (net_.type(n) == NodeType::Buffer) {
+                    n = net_.fanin(n)[0];
+                } else if (net_.type(n) == NodeType::Not) {
+                    inverted = !inverted;
+                    n = net_.fanin(n)[0];
+                } else if ((net_.type(n) == NodeType::And || net_.type(n) == NodeType::Or ||
+                            net_.type(n) == NodeType::Nand || net_.type(n) == NodeType::Nor) &&
+                           skipBuf(net_.fanin(n)[0]) ==
+                               skipBuf(net_.fanin(n)[1])) {  // tied-input gate = buffer / inverter
+                    if (net_.type(n) == NodeType::Nand || net_.type(n) == NodeType::Nor) inverted = !inverted;
+                    n = net_.fanin(n)[0];
+                } else {
+                    break;
+                }
+            }
+            if (net_.type(n) != NodeType::Input || stateIn.count(n)) {
+                diag_.error(loc,
+                            std::string(what) +
+                                " must be a primary input of the top module, optionally inverted (derived or "
+                                "gated clocks/resets are not supported)");
+                return std::nullopt;
+            }
+            return n;
+        };
+        std::map<std::pair<NodeId, std::string>, int> derived;
+        auto inverted = [&](NodeId in, const char* tag) -> SigRef {
+            auto key = std::make_pair(in, std::string(tag));
+            auto it = derived.find(key);
+            if (it == derived.end()) {
+                net_.addOutput(std::string("$") + tag + ":" + std::string(net_.name(in)), b_.mkNot(in));
+                it = derived.emplace(key, static_cast<int>(net_.outputs().size()) - 1).first;
+            }
+            return SigRef{it->second, true};
+        };
+        for (const PendingReg& p : pending_) {
+            Register r;
+            r.name = p.name;
+            r.signal = p.signal;
+            r.bit = p.bit;
+            r.kind = p.kind;
+            r.qIn = p.qIdx;
+            net_.addOutput(p.name + "$d", p.d, p.loc);
+            r.dOut = static_cast<int>(net_.outputs().size()) - 1;
+            if (p.kind == RegKind::Latch) {
+                net_.addOutput(p.name + "$en", p.en, p.loc);
+                r.clk = SigRef{static_cast<int>(net_.outputs().size()) - 1, true};
+            } else {
+                bool clkInv = false, rstInv = false;
+                auto in = resolve(p.clk, "a clock", p.loc, clkInv);
+                if (!in) continue;
+                r.negEdge = p.negEdge != clkInv;
+                r.clk = r.negEdge ? inverted(*in, "clkn") : SigRef{inputIdx[*in], false};
+                if (p.hasRst) {
+                    auto rin = resolve(p.rst, "an asynchronous reset", p.loc, rstInv);
+                    if (!rin) continue;
+                    const bool activeLow = p.rstActiveLow != rstInv;  // polarity seen at the primary input
+                    r.rst = activeLow ? SigRef{inputIdx[*rin], false} : inverted(*rin, "rstn");
+                    r.rstValue = p.rstValue;
+                }
+            }
+            net_.registers().push_back(r);
+        }
     }
 
     // ================================================================== module elaboration
@@ -1112,6 +1410,8 @@ class Elaborator {
     std::deque<Signal> sigs_;
     std::vector<std::unique_ptr<Ctx>> ctxs_;
     std::vector<PortInfo> ports_;
+    std::vector<PendingReg> pending_;
+    ElabOptions opts_;
     State* curState_ = nullptr;
     std::set<std::string>* readSet_ = nullptr;
 };
@@ -1138,8 +1438,9 @@ std::string findTopModule(const Design& design, Diagnostics& diag) {
     return {};
 }
 
-ElabResult elaborate(const Design& design, const std::string& top, Diagnostics& diag) {
-    Elaborator e(design, diag);
+ElabResult elaborate(const Design& design, const std::string& top, Diagnostics& diag,
+                     const ElabOptions& opts) {
+    Elaborator e(design, diag, opts);
     return e.run(top);
 }
 

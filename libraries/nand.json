@@ -4,6 +4,12 @@
   "disclaimer": "Area (relative to NAND2 = 1.0) and delay (arbitrary time units) values are ILLUSTRATIVE ESTIMATES, not characterised silicon data.",
   "area_unit": "relative (NAND2 = 1.0)",
   "delay_unit": "arbitrary units",
+  "sequential": [
+    { "name": "DFF",    "kind": "dff",       "area": 4.50, "delay": 0.45, "setup": 0.10 },
+    { "name": "DFFR",   "kind": "dff_reset", "area": 5.50, "delay": 0.50, "setup": 0.10 },
+    { "name": "DFFS",   "kind": "dff_set",   "area": 5.50, "delay": 0.50, "setup": 0.10 },
+    { "name": "DLATCH", "kind": "latch",     "area": 3.00, "delay": 0.35, "setup": 0.08 }
+  ],
   "cells": [
     { "name": "NAND2", "inputs": ["A", "B"], "output": "Y", "function": "~(A & B)", "area": 1.00, "delay": 0.12 }
   ]

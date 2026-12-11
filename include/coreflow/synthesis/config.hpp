@@ -17,6 +17,7 @@ struct Config {
         Strategy strategy = Strategy::Hybrid;
         Objective objective = Objective::Area;
         int maxIterations = 10;
+        bool allowLatches = true;  // infer level-sensitive latches; false = reject them as errors
     } synthesis;
     OptimizationOptions optimization;
     struct Technology {

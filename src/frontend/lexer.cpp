@@ -8,12 +8,14 @@ namespace {
 
 const std::unordered_set<std::string_view>& keywords() {
     static const std::unordered_set<std::string_view> k = {
-        "module",   "endmodule",   "input",     "output",     "inout",       "wire",     "reg",     "assign",
-        "always",   "begin",       "end",       "if",         "else",        "case",     "casez",   "casex",
-        "endcase",  "default",     "parameter", "localparam", "signed",      "unsigned", "integer", "initial",
-        "posedge",  "negedge",     "or",        "generate",   "endgenerate", "genvar",   "for",     "while",
-        "function", "endfunction", "task",      "endtask",    "tri",         "supply0",  "supply1", "real",
-        "time",     "defparam",    "repeat",    "forever",    "fork",        "join",     "wait"};
+        "module",    "endmodule",   "input",     "output",      "inout",        "wire",    "reg",
+        "assign",    "always",      "always_ff", "always_comb", "always_latch", "begin",   "end",
+        "if",        "else",        "case",      "casez",       "casex",        "endcase", "default",
+        "parameter", "localparam",  "signed",    "unsigned",    "integer",      "initial", "posedge",
+        "negedge",   "or",          "generate",  "endgenerate", "genvar",       "for",     "while",
+        "function",  "endfunction", "task",      "endtask",     "tri",          "supply0", "supply1",
+        "real",      "time",        "defparam",  "repeat",      "forever",      "fork",    "join",
+        "wait"};
     return k;
 }
 

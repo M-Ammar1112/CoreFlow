@@ -44,6 +44,30 @@ struct PortInfo {
     int msb = 0, lsb = 0;  // declared range
 };
 
+/// Reference to a signal that is either a primary input or a (pseudo) output of the network.
+struct SigRef {
+    int idx = -1;            // index into inputs() or outputs()
+    bool viaOutput = false;  // true: outputs()[idx]'s driver; false: inputs()[idx]
+    [[nodiscard]] bool valid() const { return idx >= 0; }
+};
+
+enum class RegKind : uint8_t { Dff, Latch };
+
+/// A state element. The network itself stays purely combinational: Q is an extra (pseudo) input, D the
+/// matching (pseudo) output. Indices point into inputs()/outputs(), which every rebuild pass preserves.
+struct Register {
+    std::string name;    // bit-level hierarchical name, e.g. "u0.count[3]"
+    std::string signal;  // hierarchical name of the RTL signal ("u0.count") and the bit offset from its LSB
+    int bit = 0;
+    RegKind kind = RegKind::Dff;
+    int qIn = -1;   // inputs() index carrying the state value
+    int dOut = -1;  // outputs() index carrying the data input
+    SigRef clk;     // Dff: effective rising-edge clock net; Latch: enable (active high)
+    SigRef rst;     // optional asynchronous reset/set, effective ACTIVE-LOW net (valid() == false: none)
+    bool rstValue = false;  // value forced while the reset is asserted
+    bool negEdge = false;   // source clock polarity (informational; already folded into `clk`)
+};
+
 class Network {
   public:
     Network();
@@ -83,6 +107,16 @@ class Network {
     void setModuleName(std::string n) { moduleName_ = std::move(n); }
     [[nodiscard]] const std::vector<PortInfo>& ports() const { return ports_; }
     std::vector<PortInfo>& ports() { return ports_; }
+    [[nodiscard]] const std::vector<Register>& registers() const { return registers_; }
+    std::vector<Register>& registers() { return registers_; }
+    [[nodiscard]] bool isSequential() const { return !registers_.empty(); }
+    /// inputs()-/outputs()-indexed masks of the state ports added for registers (Q, D, derived
+    /// clock/reset/enable).
+    [[nodiscard]] std::vector<bool> pseudoInputMask() const;
+    [[nodiscard]] std::vector<bool> pseudoOutputMask() const;
+    /// Copies module name, port list and register metadata (inputs()/outputs() must be built in the same
+    /// order).
+    void copyInterfaceFrom(const Network& src);
 
     // ---- mutation
     void setFanin(NodeId node, unsigned idx, NodeId fanin);
@@ -129,6 +163,7 @@ class Network {
     std::vector<NodeId> inputs_, outputs_;
     std::vector<std::string> names_;  // names_[0] is the empty name
     std::vector<PortInfo> ports_;
+    std::vector<Register> registers_;
     std::string moduleName_ = "top";
     NodeId const_[2] = {kInvalidNode, kInvalidNode};
     mutable std::vector<std::vector<NodeId>> fanouts_;

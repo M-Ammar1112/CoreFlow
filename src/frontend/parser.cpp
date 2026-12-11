@@ -180,7 +180,8 @@ class Parser {
             if (k == "wire" || k == "reg" || k == "tri") return parseDeclItem(m);
             if (k == "parameter" || k == "localparam") return parseParam(m);
             if (k == "assign") return parseAssign(m);
-            if (k == "always") return parseAlways(m);
+            if (k == "always" || k == "always_ff" || k == "always_comb" || k == "always_latch")
+                return parseAlways(m);
             if (k == "initial") unsupported(t.loc, "'initial' blocks");
             if (k == "integer" || k == "real" || k == "time") unsupported(t.loc, "'" + k + "' declarations");
             if (k == "generate" || k == "genvar" || k == "for") unsupported(t.loc, "generate constructs");
@@ -269,30 +270,57 @@ class Parser {
     void parseAlways(Module& m) {
         AlwaysBlock ab;
         ab.loc = cur().loc;
+        const std::string kw = cur().text;
         advance();
-        if (!isSym("@")) unsupported(cur().loc, "'always' without an event control (e.g. clock generation)");
-        advance();
-        if (acceptSym("*")) {
+        if (kw == "always_comb" || kw == "always_latch") {
+            ab.kind = kw == "always_comb" ? AlwaysKind::Comb : AlwaysKind::Latch;
             ab.star = true;
+            if (isSym("@")) fail(cur().loc, "'" + kw + "' does not take an event control");
         } else {
-            expectSym("(");
-            if (acceptSym("*"))
+            if (kw == "always_ff") ab.kind = AlwaysKind::FF;
+            if (!isSym("@"))
+                unsupported(cur().loc, "'always' without an event control (e.g. clock generation)");
+            advance();
+            if (acceptSym("*")) {
                 ab.star = true;
-            else {
-                for (;;) {
-                    if (acceptKw("posedge") || acceptKw("negedge")) ab.hasEdge = true;
-                    ExprPtr e = parseExpr();
-                    if (e->kind == ExprKind::Ident)
-                        ab.level.push_back(e->name);
-                    else if (e->kind != ExprKind::BitSelect && e->kind != ExprKind::PartSelect)
-                        fail(e->loc, "unsupported expression in sensitivity list");
-                    else
-                        ab.level.push_back(e->name);
-                    if (acceptKw("or") || acceptSym(",")) continue;
-                    break;
+            } else {
+                expectSym("(");
+                if (acceptSym("*"))
+                    ab.star = true;
+                else {
+                    for (;;) {
+                        bool edge = false, pos = true;
+                        SourceLoc eloc = cur().loc;
+                        if (acceptKw("posedge")) {
+                            edge = true;
+                        } else if (acceptKw("negedge")) {
+                            edge = true;
+                            pos = false;
+                        }
+                        ExprPtr e = parseExpr();
+                        if (e->kind != ExprKind::Ident && e->kind != ExprKind::BitSelect &&
+                            e->kind != ExprKind::PartSelect)
+                            fail(e->loc, "unsupported expression in sensitivity list");
+                        if (edge) {
+                            if (e->kind == ExprKind::PartSelect)
+                                fail(e->loc, "an edge event must name a single bit");
+                            ab.hasEdge = true;
+                            EdgeEvent ev;
+                            ev.positive = pos;
+                            ev.loc = eloc;
+                            ev.signal = std::move(e);
+                            ab.edges.push_back(std::move(ev));
+                        } else {
+                            ab.level.push_back(e->name);
+                        }
+                        if (acceptKw("or") || acceptSym(",")) continue;
+                        break;
+                    }
                 }
+                expectSym(")");
             }
-            expectSym(")");
+            if (ab.hasEdge && !ab.level.empty())
+                fail(ab.loc, "a sensitivity list cannot mix edge events and level-sensitive signals");
         }
         ab.body = parseStmt();
         m.always.push_back(std::move(ab));

@@ -96,6 +96,7 @@ TEST_CASE("Flow: invalid RTL throws FrontendError", "[integration][flow]") {
     Logger log;
     Config c = makeConfig(std::string(COREFLOW_SOURCE_DIR) + "/tests/regression/invalid/latch.v",
                           Strategy::Basic, "generic", Objective::Area);
+    c.synthesis.allowLatches = false;
     CHECK_THROWS_AS(runSynthesis(c, log), FrontendError);
 }
 
@@ -104,4 +105,38 @@ TEST_CASE("Flow: the generated Verilog netlist is deterministic", "[integration]
                           Objective::Area);
     Logger l1, l2;
     CHECK(runSynthesis(c, l1).netlistVerilog == runSynthesis(c, l2).netlistVerilog);
+}
+
+TEST_CASE("Flow: sequential examples map to flip-flops and latches", "[integration][flow][seq]") {
+    std::vector<std::string> files;
+    for (auto& e : fs::directory_iterator(std::string(COREFLOW_SOURCE_DIR) + "/examples/sequential"))
+        if (e.path().extension() == ".v") files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+    REQUIRE(files.size() >= 9);
+    const std::pair<const char*, Strategy> cfgs[] = {{"generic", Strategy::Hybrid},
+                                                     {"nand", Strategy::Basic},
+                                                     {"nor", Strategy::Aig},
+                                                     {"generic", Strategy::Bdd}};
+    for (const auto& f : files) {
+        for (const auto& [lib, s] : cfgs) {
+            DYNAMIC_SECTION(fs::path(f).filename().string() << " / " << lib << " / " << toString(s)) {
+                Logger log;
+                SynthesisResult r = runSynthesis(makeConfig(f, s, lib, Objective::Area), log);
+                CHECK(r.verification.overall != EquivStatus::NotEquivalent);
+                CHECK(r.analysis.registerCount > 0);
+                CHECK(r.netlist.registers.size() == r.lowered.registers().size());
+                CHECK_FALSE(r.netlistVerilog.empty());
+            }
+        }
+    }
+}
+
+TEST_CASE("Flow: counter4 is proven equivalent by induction", "[integration][flow][seq]") {
+    Logger log;
+    SynthesisResult r =
+        runSynthesis(makeConfig(std::string(COREFLOW_SOURCE_DIR) + "/examples/sequential/counter4.v",
+                                Strategy::Hybrid, "generic", Objective::Area),
+                     log);
+    CHECK(r.verification.overall == EquivStatus::ProvenEquivalent);
+    CHECK(r.analysis.registerCount == 4);
 }

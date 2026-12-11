@@ -134,10 +134,10 @@ TEST_CASE("Semantic errors: each is detected and located", "[elab][errors]") {
     CHECK_THAT(err("module m(input a, output y); wire w1, w2; assign w1 = a & w2; assign w2 = ~w1; assign y "
                    "= w2; endmodule"),
                ContainsSubstring("combinational loop"));
-    CHECK_THAT(err("module m(input e, input d, output reg q); always @* if (e) q = d; endmodule"),
-               ContainsSubstring("latch inferred"));
-    CHECK_THAT(err("module m(input c, input d, output reg q); always @(posedge c) q <= d; endmodule"),
-               ContainsSubstring("sequential"));
+    CHECK_THAT(err("module m(input e, input d, output reg q); always_comb if (e) q = d; endmodule"),
+               ContainsSubstring("latch"));
+    CHECK_THAT(err("module m(input a, output reg y); always @(*) y <= a; endmodule"),
+               ContainsSubstring("non-blocking"));
     CHECK_THAT(err("module m(input [3:0] a, input [3:0] b, output [7:0] y); assign y = a * b; endmodule"),
                ContainsSubstring("not supported"));
     CHECK_THAT(err("module m(input signed [3:0] a, output [3:0] y); assign y = a; endmodule"),

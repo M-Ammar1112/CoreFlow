@@ -61,6 +61,7 @@ class Aig {
     /// Module interface carried through the AIG so it can be converted back.
     std::string moduleName = "top";
     std::vector<PortInfo> ports;
+    std::vector<Register> registers;  // state metadata carried through to toNetwork()
 
     static Aig fromNetwork(const Network& net);
     /// Gate network; XOR/XNOR/MUX structures are recovered from AND patterns, so the result is not a bare

@@ -15,6 +15,7 @@ add_executable(coreflow_tests
   unit/test_utils.cpp
   unit/test_frontend.cpp
   unit/test_elaborator.cpp
+  unit/test_sequential.cpp
   unit/test_network.cpp
   unit/test_optimization.cpp
   unit/test_bdd.cpp
@@ -55,15 +56,17 @@ add_test(NAME cli.visualize
 set_tests_properties(cli.visualize PROPERTIES DEPENDS cli.synth_full_adder)
 add_test(NAME cli.benchmark
   COMMAND ${CF} benchmark ${PROJECT_SOURCE_DIR}/examples/full_adder.v ${PROJECT_SOURCE_DIR}/examples/mux4.v --output ${CMAKE_CURRENT_BINARY_DIR}/cli_bench -q)
-add_test(NAME cli.rejects_sequential
-  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/tests/regression/invalid/sequential.v --output ${CMAKE_CURRENT_BINARY_DIR}/cli_seq -q)
-set_tests_properties(cli.rejects_sequential PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli.rejects_latch_when_disabled
+  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/tests/regression/invalid/latch.v --no-latches --output ${CMAKE_CURRENT_BINARY_DIR}/cli_latch -q)
+set_tests_properties(cli.rejects_latch_when_disabled PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli.synth_sequential
+  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/sequential/counter4.v --output ${CMAKE_CURRENT_BINARY_DIR}/cli_counter -q)
 
 # ---- independent simulation check with Icarus Verilog
 find_program(COREFLOW_IVERILOG iverilog)
 find_program(COREFLOW_VVP vvp)
 if(COREFLOW_IVERILOG AND COREFLOW_VVP)
-  file(GLOB example_designs "${PROJECT_SOURCE_DIR}/examples/*.v")
+  file(GLOB example_designs "${PROJECT_SOURCE_DIR}/examples/*.v" "${PROJECT_SOURCE_DIR}/examples/sequential/*.v")
   foreach(design IN LISTS example_designs)
     get_filename_component(dname "${design}" NAME_WE)
     foreach(cfg "hybrid;generic;area" "basic;nand;area" "aig;nor;delay" "bdd;generic;balanced")

@@ -131,11 +131,27 @@ struct ContAssign {
     SourceLoc loc;
 };
 
+/// `posedge x` / `negedge x` item of a sensitivity list; `signal` is an identifier or a constant bit-select.
+struct EdgeEvent {
+    bool positive = true;
+    ExprPtr signal;
+    SourceLoc loc;
+};
+
+enum class AlwaysKind : uint8_t {
+    Plain,
+    Comb,
+    FF,
+    Latch
+};  // always / always_comb / always_ff / always_latch
+
 struct AlwaysBlock {
     StmtPtr body;
-    bool star = false;               // @(*) or @*
+    AlwaysKind kind = AlwaysKind::Plain;
+    bool star = false;               // @(*) or @* (or always_comb / always_latch)
     std::vector<std::string> level;  // names in a level-sensitive list
     bool hasEdge = false;            // posedge/negedge in the sensitivity list
+    std::vector<EdgeEvent> edges;    // the edge events, in source order
     SourceLoc loc;
 };
 

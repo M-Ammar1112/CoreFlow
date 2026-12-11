@@ -18,7 +18,9 @@ struct PathStep {
 };
 
 struct NetlistAnalysis {
-    size_t cellCount = 0;
+    size_t cellCount = 0;  // combinational cells + registers
+    size_t registerCount = 0;
+    double registerArea = 0;
     std::map<std::string, size_t> cellsByType;
     std::map<std::string, double> areaByType;
     double totalArea = 0;

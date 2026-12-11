@@ -42,12 +42,33 @@ struct Cell {
     [[nodiscard]] std::string verilogExpression() const;
 };
 
+/// State-holding cells. Pin names are fixed: D, CLK (EN for latches), Q, and RN / SN (active-low async reset
+/// / set).
+enum class SeqKind : uint8_t {
+    Dff,       // rising-edge D flip-flop
+    DffReset,  // + asynchronous active-low reset to 0 (pin RN)
+    DffSet,    // + asynchronous active-low set to 1 (pin SN)
+    Latch      // transparent-high D latch (pin EN)
+};
+const char* toString(SeqKind k);
+
+struct SeqCell {
+    std::string name;
+    SeqKind kind = SeqKind::Dff;
+    double area = 0;
+    double delay = 0;  // clock (or enable) to Q propagation delay
+    double setup = 0;  // data setup requirement at D
+    [[nodiscard]] const char* clkPin() const { return kind == SeqKind::Latch ? "EN" : "CLK"; }
+    [[nodiscard]] const char* rstPin() const { return kind == SeqKind::DffSet ? "SN" : "RN"; }
+};
+
 class Library {
   public:
     std::string name;
     std::string description;
     std::string disclaimer;
     std::vector<Cell> cells;
+    std::vector<SeqCell> seqCells;  // optional: needed only for designs with registers
 
     static Library fromJson(const Json& j);
     /// `nameOrPath`: a built-in name (generic, nand, nor) or a path to a JSON library file.
@@ -55,6 +76,8 @@ class Library {
     [[nodiscard]] Json toJson() const;
     [[nodiscard]] int indexOf(std::string_view cellName) const;  // -1 when absent
     [[nodiscard]] const Cell* find(std::string_view cellName) const;
+    /// Index into seqCells of the first cell of the given kind (-1 when the library has none).
+    [[nodiscard]] int seqIndex(SeqKind k) const;
     /// Verilog behavioural models of every cell, for simulating structural netlists.
     [[nodiscard]] std::string simulationModels() const;
 };

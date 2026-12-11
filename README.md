@@ -5,8 +5,8 @@ subset of Verilog-2005, lowers it to a bit-level Boolean network, optimises it (
 ROBDD, AIG, Quine-McCluskey), maps it onto a small JSON-described gate library, analyses the result,
 writes a structural netlist and reports, and **verifies** the netlist against the original RTL.
 
-It has no third-party runtime dependencies (no Yosys, no ABC, no Python in the flow). Sequential logic,
-placement, routing, clock-tree synthesis and GDSII are out of scope.
+It has no third-party runtime dependencies (no Yosys, no ABC, no Python in the flow). Sequential logic (single clock
+domain: flip-flops with optional async reset/set, latches) is mapped to library DFF/DLATCH cells; placement, routing, clock-tree synthesis and GDSII are out of scope.
 
 > Library area/delay numbers are **illustrative estimates** (NAND2 = 1.0), not silicon data.
 > Random simulation is reported as `SIMULATION_PASSED` and is never presented as a proof.

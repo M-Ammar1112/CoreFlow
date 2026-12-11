@@ -186,8 +186,7 @@ class Engine {
         st_.bdd.cacheHits = mgr.cacheHits();
         st_.bdd.cacheLookups = mgr.cacheLookups();
         Network cand;
-        cand.setModuleName(net.moduleName());
-        cand.ports() = net.ports();
+        cand.copyInterfaceFrom(net);
         RuleSet rs;
         rs.constFold = rs.muxSimplify = rs.strash = rs.doubleNeg = true;
         NetBuilder b(cand, rs);

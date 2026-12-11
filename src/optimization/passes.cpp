@@ -79,8 +79,7 @@ NodeType deMorganDual(NodeType t) {
 
 Network passDeMorgan(const Network& src) {
     Network dst;
-    dst.setModuleName(src.moduleName());
-    dst.ports() = src.ports();
+    dst.copyInterfaceFrom(src);
     std::vector<NodeId> map(src.size(), kInvalidNode);
     for (NodeId in : src.inputs()) map[in] = dst.addInput(std::string(src.name(in)), src.node(in).loc);
     auto single = [&](NodeId id) { return src.fanoutCount(id) == 1; };

@@ -106,6 +106,7 @@ Aig Aig::fromNetwork(const Network& net) {
     Aig g;
     g.moduleName = net.moduleName();
     g.ports = net.ports();
+    g.registers = net.registers();
     std::vector<Lit> lit(net.size(), kLitFalse);
     for (NodeId in : net.inputs()) lit[in] = g.addInput(std::string(net.name(in)));
     for (NodeId id : net.topologicalOrder()) {
@@ -155,6 +156,7 @@ Network Aig::toNetwork() const {
     Network out;
     out.setModuleName(moduleName);
     out.ports() = ports;
+    out.registers() = registers;
     RuleSet rs;
     rs.constFold = rs.doubleNeg = rs.strash = true;
     NetBuilder b(out, rs);
@@ -225,6 +227,7 @@ Aig Aig::rewritten(int maxRounds) const {
         Aig next;
         next.moduleName = cur.moduleName;
         next.ports = cur.ports;
+        next.registers = cur.registers;
         std::vector<Lit> map(cur.nodes_.size(), kLitFalse);
         for (size_t i = 0; i < cur.inputs_.size(); ++i)
             map[cur.inputs_[i]] = next.addInput(cur.inputNames_[i]);
@@ -236,6 +239,7 @@ Aig Aig::rewritten(int maxRounds) const {
         Aig swept;
         swept.moduleName = next.moduleName;
         swept.ports = next.ports;
+        swept.registers = next.registers;
         std::vector<Lit> map2(next.nodes_.size(), kLitFalse);
         std::vector<uint8_t> need(next.nodes_.size(), 0);
         std::vector<uint32_t> st;
@@ -267,6 +271,7 @@ Aig Aig::balanced() const {
     Aig out;
     out.moduleName = moduleName;
     out.ports = ports;
+    out.registers = registers;
     auto fo = fanoutCounts();
     std::vector<Lit> map(nodes_.size(), kLitFalse);
     std::vector<uint8_t> done(nodes_.size(), 0);

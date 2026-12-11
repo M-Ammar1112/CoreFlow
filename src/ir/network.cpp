@@ -7,6 +7,29 @@
 
 namespace coreflow {
 
+std::vector<bool> Network::pseudoInputMask() const {
+    std::vector<bool> m(inputs_.size(), false);
+    for (const Register& r : registers_)
+        if (r.qIn >= 0) m[static_cast<size_t>(r.qIn)] = true;
+    return m;
+}
+
+std::vector<bool> Network::pseudoOutputMask() const {
+    std::vector<bool> m(outputs_.size(), false);
+    for (const Register& r : registers_) {
+        if (r.dOut >= 0) m[static_cast<size_t>(r.dOut)] = true;
+        for (const SigRef* s : {&r.clk, &r.rst})
+            if (s->valid() && s->viaOutput) m[static_cast<size_t>(s->idx)] = true;
+    }
+    return m;
+}
+
+void Network::copyInterfaceFrom(const Network& src) {
+    moduleName_ = src.moduleName_;
+    ports_ = src.ports_;
+    registers_ = src.registers_;
+}
+
 const char* toString(NodeType t) {
     switch (t) {
         case NodeType::Input:
@@ -371,8 +394,7 @@ size_t Network::eliminateDead() {
 
 Network Network::compacted() const {
     Network out;
-    out.moduleName_ = moduleName_;
-    out.ports_ = ports_;
+    out.copyInterfaceFrom(*this);
     std::vector<NodeId> map(nodes_.size(), kInvalidNode);
     for (NodeId in : inputs_) map[in] = out.addInput(std::string(name(in)), nodes_[in].loc);
     std::vector<NodeId> order = topologicalOrder();

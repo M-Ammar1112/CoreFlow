@@ -162,6 +162,26 @@ std::string Cell::verilogExpression() const {
     return s;
 }
 
+const char* toString(SeqKind k) {
+    switch (k) {
+        case SeqKind::Dff:
+            return "dff";
+        case SeqKind::DffReset:
+            return "dff_reset";
+        case SeqKind::DffSet:
+            return "dff_set";
+        case SeqKind::Latch:
+            return "latch";
+    }
+    return "dff";
+}
+
+int Library::seqIndex(SeqKind k) const {
+    for (size_t i = 0; i < seqCells.size(); ++i)
+        if (seqCells[i].kind == k) return static_cast<int>(i);
+    return -1;
+}
+
 Library Library::fromJson(const Json& j) {
     Library lib;
     lib.name = j.at("name").asString();
@@ -185,6 +205,37 @@ Library Library::fromJson(const Json& j) {
         for (uint64_t m = 0; m < (uint64_t{1} << cell.inputs.size()); ++m)
             if (cell.func.eval(m)) cell.truthTable |= uint64_t{1} << m;
         lib.cells.push_back(std::move(cell));
+    }
+    if (const Json* sq = j.find("sequential")) {
+        for (const Json& c : sq->items()) {
+            SeqCell sc;
+            sc.name = c.at("name").asString();
+            const std::string& k = c.at("kind").asString();
+            if (k == "dff")
+                sc.kind = SeqKind::Dff;
+            else if (k == "dff_reset")
+                sc.kind = SeqKind::DffReset;
+            else if (k == "dff_set")
+                sc.kind = SeqKind::DffSet;
+            else if (k == "latch")
+                sc.kind = SeqKind::Latch;
+            else
+                throw CoreFlowError("sequential cell '" + sc.name + "': unknown kind '" + k +
+                                    "' (dff, dff_reset, dff_set, latch)");
+            sc.area = c.at("area").asDouble();
+            sc.delay = c.at("delay").asDouble();
+            if (const Json* su = c.find("setup")) sc.setup = su->asDouble();
+            if (sc.area < 0 || sc.delay < 0 || sc.setup < 0)
+                throw CoreFlowError("sequential cell '" + sc.name +
+                                    "': area, delay and setup must be non-negative");
+            if (lib.indexOf(sc.name) >= 0 || [&] {
+                    for (const auto& o : lib.seqCells)
+                        if (o.name == sc.name) return true;
+                    return false;
+                }())
+                throw CoreFlowError("duplicate cell '" + sc.name + "' in library '" + lib.name + "'");
+            lib.seqCells.push_back(std::move(sc));
+        }
     }
     if (lib.cells.empty()) throw CoreFlowError("library '" + lib.name + "' contains no cells");
     return lib;
@@ -220,6 +271,19 @@ Json Library::toJson() const {
         arr.push(std::move(jc));
     }
     j["cells"] = std::move(arr);
+    if (!seqCells.empty()) {
+        Json sq = Json::array();
+        for (const SeqCell& c : seqCells) {
+            Json o = Json::object();
+            o["name"] = c.name;
+            o["kind"] = toString(c.kind);
+            o["area"] = c.area;
+            o["delay"] = c.delay;
+            o["setup"] = c.setup;
+            sq.push(std::move(o));
+        }
+        j["sequential"] = std::move(sq);
+    }
     return j;
 }
 
@@ -242,6 +306,28 @@ std::string Library::simulationModels() const {
         for (const auto& p : c.inputs) s += "input " + p + ", ";
         s += "output " + c.output + ");\n  assign " + c.output + " = " + c.verilogExpression() +
              ";\nendmodule\n\n";
+    }
+    for (const SeqCell& c : seqCells) {
+        switch (c.kind) {
+            case SeqKind::Dff:
+                s += "module " + c.name +
+                     " (input D, input CLK, output reg Q);\n  always @(posedge CLK) Q <= D;\nendmodule\n\n";
+                break;
+            case SeqKind::DffReset:
+                s += "module " + c.name +
+                     " (input D, input CLK, input RN, output reg Q);\n  always @(posedge CLK or negedge "
+                     "RN)\n    if (!RN) Q <= 1'b0; else Q <= D;\nendmodule\n\n";
+                break;
+            case SeqKind::DffSet:
+                s += "module " + c.name +
+                     " (input D, input CLK, input SN, output reg Q);\n  always @(posedge CLK or negedge "
+                     "SN)\n    if (!SN) Q <= 1'b1; else Q <= D;\nendmodule\n\n";
+                break;
+            case SeqKind::Latch:
+                s += "module " + c.name +
+                     " (input D, input EN, output reg Q);\n  always @* if (EN) Q = D;\nendmodule\n\n";
+                break;
+        }
     }
     return s;
 }
