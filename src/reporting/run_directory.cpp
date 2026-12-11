@@ -60,7 +60,13 @@ bool graphvizAvailable() {
 
 bool renderSvg(const std::string& dotFile, const std::string& svgFile) {
     if (!graphvizAvailable()) return false;
-    std::string cmd = "dot -Tsvg " + quote(dotFile) + " -o " + quote(svgFile) + " > " + kNull + " 2>&1";
+#ifdef _WIN32
+    const std::string limit;
+#else
+    const std::string limit = "timeout 30 ";  // never let a pathological layout stall the flow
+#endif
+    std::string cmd =
+        limit + "dot -Tsvg " + quote(dotFile) + " -o " + quote(svgFile) + " > " + kNull + " 2>&1";
     return std::system(cmd.c_str()) == 0;
 }
 
@@ -100,7 +106,9 @@ RunOutputs writeRunDirectory(const SynthesisResult& r, const Logger& log, const 
         w.write("graphs/original.dot", writeDot(r.lowered, name + " (before optimisation)"));
         w.write("graphs/optimized.dot", writeDot(r.netlist));
         std::string svgPath = (fs::path(dir) / "graphs/optimized.svg").string();
-        if (renderSvg((fs::path(dir) / "graphs/optimized.dot").string(), svgPath)) {
+        if (r.analysis.cellCount > kMaxSvgCells) {
+            out.svgSkippedLarge = true;
+        } else if (renderSvg((fs::path(dir) / "graphs/optimized.dot").string(), svgPath)) {
             out.svgGenerated = true;
             w.note("graphs/optimized.svg");
             std::ifstream f(svgPath);

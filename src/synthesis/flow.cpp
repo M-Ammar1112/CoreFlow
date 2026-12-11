@@ -100,7 +100,16 @@ std::string readFile(const std::string& path) {
 
 }  // namespace
 
+/// "stage 3/6: name" style progress line with the elapsed time of the previous stage.
+std::string secs(double s) {
+    std::ostringstream o;
+    o.precision(s < 1.0 ? 3 : 2);
+    o << std::fixed << s << " s";
+    return o.str();
+}
+
 SynthesisResult runSynthesis(const Config& config, Logger& log) {
+    Stopwatch total;
     SynthesisResult r;
     r.config = config;
     r.design = std::make_shared<ast::Design>();
@@ -118,12 +127,17 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
                 }
                 frontend::parseFile(src, diag, *r.design);
             }
+            log.info("parsed " + std::to_string(r.sourceLines) +
+                     " source lines: " + std::to_string(r.design->modules.size()) + " module(s), " +
+                     std::to_string(r.design->packages.size()) + " package(s)");
         }
         {
             ScopedStage st(r.times, "elaborate");
             r.topName =
                 config.design.top.empty() ? frontend::findTopModule(*r.design, diag) : config.design.top;
-            log.info("elaborating top module '" + r.topName + "'");
+            log.info("elaborating top module '" + r.topName +
+                     "' (specialising parameters/generate blocks, inlining functions, unrolling loops, "
+                     "lowering to a bit-level Boolean network)");
             frontend::ElabOptions eo;
             eo.allowLatches = config.synthesis.allowLatches;
             frontend::ElabResult er = frontend::elaborate(*r.design, r.topName, diag, eo);
@@ -145,6 +159,13 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
     log.info("Boolean network: " + std::to_string(r.loweredStats.inputs) + " input bits, " +
              std::to_string(r.loweredStats.outputs) + " output bits, " +
              std::to_string(r.loweredStats.gates) + " gates, depth " + std::to_string(r.loweredStats.depth));
+    if (r.lowered.isSequential())
+        log.info("sequential design: " + std::to_string(r.lowered.registers().size()) +
+                 " state bit(s) (flip-flops/latches)");
+    if (r.loweredStats.gates > 5000)
+        log.info("large design (" + std::to_string(r.loweredStats.gates) +
+                 " gates): optimisation, mapping and verification may take a while; progress is reported "
+                 "below (use -q to silence)");
 
     r.library = std::make_shared<const Library>(Library::load(config.technology.library));
     CostFn cost = makeMappedCostFn(r.library, config.synthesis.objective);
@@ -153,11 +174,13 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
 
     {
         ScopedStage st(r.times, "map_baseline");
+        log.info("mapping the unoptimised network onto library '" + r.library->name + "' (baseline)");
         MapResult base = mapNetwork(r.lowered, r.library, mo);
         r.baselineNetlist = std::move(base.netlist);
     }
     {
         ScopedStage st(r.times, "optimize");
+        log.info("optimising with strategy '" + std::string(toString(config.synthesis.strategy)) + "'");
         OptimizationOptions oo = config.optimization;
         oo.maxIterations = config.synthesis.maxIterations;
         r.optimized = synthesize(r.lowered, config.synthesis.strategy, oo, cost, config.synthesis.objective,
@@ -165,12 +188,14 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
     }
     {
         ScopedStage st(r.times, "map");
+        log.info("technology mapping the optimised network");
         MapResult m = mapNetwork(r.optimized, r.library, mo);
         r.netlist = std::move(m.netlist);
         r.mapStats = m.stats;
     }
     {
         ScopedStage st(r.times, "analyze");
+        log.info("analysing area/timing and writing the structural netlist");
         r.optimizedStats = analyzeNetwork(r.optimized);
         r.baselineAnalysis = analyze(r.baselineNetlist);
         r.analysis = analyze(r.netlist);
@@ -186,7 +211,7 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
     v.enabled = config.verification.enabled;
     if (v.enabled) {
         ScopedStage st(r.times, "verify");
-        log.info("verifying", "verification");
+        log.info("verifying (after " + secs(total.seconds()) + " of synthesis)", "verification");
         Network implNet = r.netlist.toNetwork();
         compare(v, *r.design, r.topName, r.lowered, implNet, config.verification, log);
         // re-read the structural Verilog that is written to disk

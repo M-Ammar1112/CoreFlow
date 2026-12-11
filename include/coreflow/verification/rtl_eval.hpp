@@ -2,6 +2,7 @@
 // Independent word-level interpreter of the RTL AST. It shares no code with the elaborator /
 // bit-level lowering, so comparing it against the synthesised netlist checks the whole flow.
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,10 +11,15 @@
 
 namespace coreflow {
 
+namespace frontend {
+class Specializer;
+}
+
 class RtlEvaluator {
   public:
     /// Throws CoreFlowError when the design uses ports or signals wider than 64 bits.
     RtlEvaluator(const ast::Design& design, const std::string& top);
+    ~RtlEvaluator();
 
     struct Port {
         std::string name;
@@ -41,6 +47,8 @@ class RtlEvaluator {
     struct Impl;
     const ast::Design& design_;
     const ast::Module* top_ = nullptr;
+    std::shared_ptr<Diagnostics> diag_;
+    mutable std::shared_ptr<frontend::Specializer> spec_;
     std::vector<Port> inputs_, outputs_;
 };
 

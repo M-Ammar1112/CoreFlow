@@ -1,12 +1,17 @@
 # CoreFlow
 
-CoreFlow is an open-source **combinational logic synthesis** framework written in C++20. It reads a
-subset of Verilog-2005, lowers it to a bit-level Boolean network, optimises it (rule-based passes,
+CoreFlow is an open-source **logic synthesis** framework written in C++20. It reads Verilog-2005 and the
+synthesizable subset of **SystemVerilog (IEEE 1800-2017 / "Verilog-2019")**, lowers it to a bit-level Boolean network, optimises it (rule-based passes,
 ROBDD, AIG, Quine-McCluskey), maps it onto a small JSON-described gate library, analyses the result,
 writes a structural netlist and reports, and **verifies** the netlist against the original RTL.
 
 It has no third-party runtime dependencies (no Yosys, no ABC, no Python in the flow). Sequential logic (single clock
 domain: flip-flops with optional async reset/set, latches) is mapped to library DFF/DLATCH cells; placement, routing, clock-tree synthesis and GDSII are out of scope.
+
+Supported language features include `logic`/`int`/`signed` types, `always_ff`/`always_comb`, `typedef`/`enum`/packed
+`struct`, packages, `generate`, functions/tasks, loops (unrolled), memories, `* / % **`, signed arithmetic, casts,
+`casez`/`inside`, gate primitives and a macro preprocessor. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md)
+for the exact list; anything outside it is rejected with a located error, never silently ignored.
 
 > Library area/delay numbers are **illustrative estimates** (NAND2 = 1.0), not silicon data.
 > Random simulation is reported as `SIMULATION_PASSED` and is never presented as a proof.
@@ -51,6 +56,7 @@ headers and a CMake package.
 
 ```
 coreflow synth examples/full_adder.v --strategy hybrid --objective area --library generic
+coreflow synth examples/systemverilog/mac_pipe.sv      # SystemVerilog works the same way
 coreflow synth --config configs/full_adder.yaml
 coreflow verify examples/full_adder.v runs/full_adder/results/full_adder.netlist.v
 coreflow visualize runs/full_adder/results/full_adder.netlist.json
@@ -65,6 +71,15 @@ Each run writes a directory (`runs/<design>/` by default) with `config.resolved.
 (AST, Boolean networks, AIG/QM data), `results/` (structural Verilog, JSON, cell models, testbench),
 `graphs/` (DOT/SVG), `reports/` (summary, optimisation, area, timing, verification, statistics JSON/CSV,
 `report.html`), `logs/` and `manifest.json`.
+
+### Progress log
+
+By default `synth` prints what it is doing, stage by stage, so that large designs do not look hung: sources parsed
+(lines, modules), elaboration (parameters, generate, unrolling, inlining), size of the Boolean network, baseline
+mapping, each optimisation round (AIG rewrite/balance, BDD/QM cones accepted or rejected with the resulting
+area/delay/cells), technology mapping, analysis and every verification step. `-q` shows warnings and errors only,
+`-v` adds debug output; the full log is always saved to `logs/synthesis.log`. For netlists above 400 cells the SVG
+rendering is skipped (Graphviz cannot lay them out in reasonable time); the DOT files are still written.
 
 ## Verification
 
@@ -90,7 +105,14 @@ exhaustively by default.
 
 ## Known limitations
 
-* No `*`, `/`, `%`, signed arithmetic, generate/for/function/task, memories or variable bit-selects.
+* SystemVerilog support is the **synthesizable subset**: no interfaces, classes, `initial`, delays, `while`
+  loops, dynamic arrays, `real`/`string`, `parameter type`, unpacked structs, arrays of instances or hierarchical
+  references (full list in [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md)). Designs are 2-state: `x`/`z`
+  are accepted only in case labels and wildcard comparisons.
+* Division by zero gives an all-ones quotient (a simulator would give `x`); multipliers and dividers are plain
+  array/restoring structures, so large ones (32x32) produce big netlists and slow BDD proofs (the flow falls back to
+  simulation, reported as `SIMULATION_PASSED`).
+* Memories are flattened to flip-flops (one per bit); there is no RAM macro mapping.
 * `a + b + c` becomes two chained ripple adders; there is no arithmetic resubstitution or carry-lookahead
   generation, so adder-heavy designs see little gain.
 * Mapping uses 3-input cuts and an area-flow heuristic, not an optimal covering. AIG rewriting is local

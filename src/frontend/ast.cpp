@@ -78,6 +78,10 @@ const char* toString(BinaryOp op) {
             return "<<<";
         case BinaryOp::Ashr:
             return ">>>";
+        case BinaryOp::WildEq:
+            return "==?";
+        case BinaryOp::WildNeq:
+            return "!=?";
     }
     return "?";
 }
@@ -88,6 +92,12 @@ const Module* Design::find(const std::string& name) const {
     return nullptr;
 }
 
+const Package* Design::findPackage(const std::string& name) const {
+    for (const auto& p : packages)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
 ExprPtr clone(const Expr& e) {
     auto c = std::make_unique<Expr>();
     c->kind = e.kind;
@@ -95,10 +105,76 @@ ExprPtr clone(const Expr& e) {
     c->value = e.value;
     c->width = e.width;
     c->isSigned = e.isSigned;
+    c->fill = e.fill;
+    c->xzMask = e.xzMask;
+    c->castWidth = e.castWidth;
+    c->castSign = e.castSign;
+    c->down = e.down;
+    c->keys = e.keys;
     c->name = e.name;
     c->uop = e.uop;
     c->bop = e.bop;
-    for (const auto& o : e.ops) c->ops.push_back(clone(*o));
+    for (const auto& o : e.ops) c->ops.push_back(o ? clone(*o) : nullptr);
+    return c;
+}
+
+DataType cloneType(const DataType& t) {
+    DataType r;
+    r.typeName = t.typeName;
+    r.net = t.net;
+    r.isSigned = t.isSigned;
+    r.hasType = t.hasType;
+    for (const auto& d : t.dims) r.dims.push_back({clone(*d.msb), clone(*d.lsb)});
+    return r;
+}
+
+Decl cloneDecl(const Decl& d) {
+    Decl r;
+    r.name = d.name;
+    r.dir = d.dir;
+    r.net = d.net;
+    if (d.msb) {
+        r.msb = clone(*d.msb);
+        r.lsb = clone(*d.lsb);
+    }
+    r.isSigned = d.isSigned;
+    if (d.init) r.init = clone(*d.init);
+    r.loc = d.loc;
+    r.typeName = d.typeName;
+    for (const auto& x : d.extraDims) r.extraDims.push_back({clone(*x.msb), clone(*x.lsb)});
+    for (const auto& x : d.udims) r.udims.push_back({clone(*x.msb), clone(*x.lsb)});
+    r.isTemp = d.isTemp;
+    return r;
+}
+
+StmtPtr cloneStmt(const Stmt& s) {
+    auto c = std::make_unique<Stmt>();
+    c->kind = s.kind;
+    c->loc = s.loc;
+    for (const auto& b : s.body) c->body.push_back(cloneStmt(*b));
+    if (s.lhs) c->lhs = clone(*s.lhs);
+    if (s.rhs) c->rhs = clone(*s.rhs);
+    if (s.cond) c->cond = clone(*s.cond);
+    if (s.thenStmt) c->thenStmt = cloneStmt(*s.thenStmt);
+    if (s.elseStmt) c->elseStmt = cloneStmt(*s.elseStmt);
+    for (const auto& it : s.items) {
+        CaseItem ci;
+        for (const auto& l : it.labels) ci.labels.push_back(clone(*l));
+        ci.isDefault = it.isDefault;
+        if (it.body) ci.body = cloneStmt(*it.body);
+        ci.loc = it.loc;
+        c->items.push_back(std::move(ci));
+    }
+    c->isCasez = s.isCasez;
+    c->isCasex = s.isCasex;
+    c->isInside = s.isInside;
+    if (s.init) c->init = cloneStmt(*s.init);
+    if (s.step) c->step = cloneStmt(*s.step);
+    c->label = s.label;
+    c->name = s.name;
+    for (const auto& a : s.args) c->args.push_back(clone(*a));
+    for (const auto& d : s.decls) c->decls.push_back(cloneDecl(d));
+    c->vars = s.vars;
     return c;
 }
 
@@ -128,6 +204,35 @@ std::string exprToString(const Expr& e) {
         }
         case ExprKind::Replicate:
             return "{" + exprToString(*e.ops[0]) + exprToString(*e.ops[1]) + "}";
+        case ExprKind::Cast:
+            return std::string(e.castSign == 1   ? "signed'("
+                               : e.castSign == 2 ? "unsigned'("
+                                                 : "(") +
+                   (e.castWidth ? std::to_string(e.castWidth) + "'" : std::string()) + "(" +
+                   exprToString(*e.ops[0]) + "))";
+        case ExprKind::Index:
+            return exprToString(*e.ops[0]) + "[" + exprToString(*e.ops[1]) + "]";
+        case ExprKind::RangeSel:
+            return exprToString(*e.ops[0]) + "[" + exprToString(*e.ops[1]) + ":" + exprToString(*e.ops[2]) +
+                   "]";
+        case ExprKind::PlusSel:
+            return exprToString(*e.ops[0]) + "[" + exprToString(*e.ops[1]) + (e.down ? "-:" : "+:") +
+                   exprToString(*e.ops[2]) + "]";
+        case ExprKind::Member:
+            return exprToString(*e.ops[0]) + "." + e.name;
+        case ExprKind::Call:
+        case ExprKind::TypeCast:
+        case ExprKind::Inside:
+        case ExprKind::InsideRange:
+        case ExprKind::Pattern: {
+            std::string s = e.kind == ExprKind::Call       ? e.name + "("
+                            : e.kind == ExprKind::TypeCast ? e.name + "'("
+                            : e.kind == ExprKind::Inside   ? "inside("
+                            : e.kind == ExprKind::Pattern  ? "'{"
+                                                           : "[";
+            for (size_t i = 0; i < e.ops.size(); ++i) s += (i ? ", " : "") + exprToString(*e.ops[i]);
+            return s + (e.kind == ExprKind::Pattern ? "}" : e.kind == ExprKind::InsideRange ? "]" : ")");
+        }
     }
     return "?";
 }
@@ -168,6 +273,9 @@ Json toJson(const Expr& e) {
             break;
         case ExprKind::Replicate:
             j["kind"] = "replicate";
+            break;
+        default:
+            j["kind"] = "extended";
             break;
     }
     if (!e.ops.empty()) {
@@ -222,6 +330,9 @@ Json toJson(const Stmt& s) {
             j["items"] = std::move(items);
             break;
         }
+        default:
+            j["kind"] = "extended";
+            break;
     }
     return j;
 }

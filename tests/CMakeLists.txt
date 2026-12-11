@@ -16,6 +16,7 @@ add_executable(coreflow_tests
   unit/test_frontend.cpp
   unit/test_elaborator.cpp
   unit/test_sequential.cpp
+  unit/test_systemverilog.cpp
   unit/test_network.cpp
   unit/test_optimization.cpp
   unit/test_bdd.cpp
@@ -67,6 +68,10 @@ find_program(COREFLOW_IVERILOG iverilog)
 find_program(COREFLOW_VVP vvp)
 if(COREFLOW_IVERILOG AND COREFLOW_VVP)
   file(GLOB example_designs "${PROJECT_SOURCE_DIR}/examples/*.v" "${PROJECT_SOURCE_DIR}/examples/sequential/*.v")
+  # SystemVerilog examples that Icarus can also read (it lacks 'inside', '{} patterns and defines x for /0)
+  foreach(sv alu_sv fsm_enum func_popcount gate_prims gen_adder mac_pipe mul8 pkg_types regfile smul8)
+    list(APPEND example_designs "${PROJECT_SOURCE_DIR}/examples/systemverilog/${sv}.sv")
+  endforeach()
   foreach(design IN LISTS example_designs)
     get_filename_component(dname "${design}" NAME_WE)
     foreach(cfg "hybrid;generic;area" "basic;nand;area" "aig;nor;delay" "bdd;generic;balanced")

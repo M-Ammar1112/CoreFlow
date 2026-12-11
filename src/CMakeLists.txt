@@ -9,6 +9,8 @@ add_library(coreflow_lib STATIC
   utils/logger.cpp
   ir/network.cpp
   ir/builder.cpp
+  frontend/preprocess.cpp
+  frontend/specialize.cpp
   frontend/lexer.cpp
   frontend/parser.cpp
   frontend/ast.cpp

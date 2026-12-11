@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 
+#include "coreflow/frontend/specialize.hpp"
 #include "coreflow/ir/builder.hpp"
 
 namespace coreflow::frontend {
@@ -24,6 +25,8 @@ struct Signal {
     Direction dir = Direction::None;
     NetKind net = NetKind::None;
     bool isTopPort = false;
+    bool isSigned = false;
+    bool isTemp = false;  // compiler temporary (inlined function argument / local): never a register
     SourceLoc loc;
     std::vector<NodeId> bits;  // index = bit offset from the LSB
     std::vector<uint8_t> driver;
@@ -51,7 +54,7 @@ struct BitRef {
 class Elaborator {
   public:
     Elaborator(const Design& d, Diagnostics& diag, const ElabOptions& opts)
-        : design_(d), diag_(diag), b_(net_, RuleSet::lowering()), opts_(opts) {}
+        : design_(d), diag_(diag), b_(net_, RuleSet::lowering()), opts_(opts), spec_(d, diag) {}
 
     ElabResult run(const std::string& topName) {
         const Module* top = design_.find(topName);
@@ -92,6 +95,7 @@ class Elaborator {
     std::optional<int64_t> tryConst(const Ctx& c, const Expr& e) const {
         switch (e.kind) {
             case ExprKind::Number:
+                if (e.fill || e.xzMask) return std::nullopt;
                 return static_cast<int64_t>(e.value);
             case ExprKind::Ident: {
                 auto it = c.params.find(e.name);
@@ -174,6 +178,11 @@ class Elaborator {
                 if (!s) return std::nullopt;
                 return tryConst(c, *e.ops[*s ? 1 : 2]);
             }
+            case ExprKind::Cast: {
+                auto a = tryConst(c, *e.ops[0]);
+                if (!a) return std::nullopt;
+                return a;
+            }
             default:
                 return std::nullopt;
         }
@@ -212,9 +221,8 @@ class Elaborator {
                 s.loc = d.loc;
                 s.dir = d.dir;
                 s.net = d.net;
-                if (d.isSigned)
-                    diag_.error(d.loc, "signed declaration of '" + d.name +
-                                           "' is not supported (unsigned arithmetic only)");
+                s.isSigned = d.isSigned;
+                s.isTemp = d.isTemp;
                 if (d.msb) {
                     auto hi = requireConst(c, *d.msb, "range bound");
                     auto lo = requireConst(c, *d.lsb, "range bound");
@@ -248,6 +256,7 @@ class Elaborator {
                     diag_.error(d.loc, "signal '" + d.name + "' is declared more than once");
                 }
                 if (d.net != NetKind::None) s.net = d.net;
+                if (d.isSigned) s.isSigned = true;
                 if (d.msb) {
                     auto hi = requireConst(c, *d.msb, "range bound");
                     auto lo = requireConst(c, *d.lsb, "range bound");
@@ -441,11 +450,11 @@ class Elaborator {
     int selfWidth(Ctx& c, const Expr& e) {
         switch (e.kind) {
             case ExprKind::Number:
-                return e.width ? e.width : 32;
+                return e.fill ? (e.width ? e.width : 1) : (e.width ? e.width : 32);
             case ExprKind::Ident: {
                 auto it = c.sigs.find(e.name);
                 if (it != c.sigs.end()) return sigs_[static_cast<size_t>(it->second)].width;
-                return 32;  // parameter (or undeclared, reported during evaluation)
+                return 32;  // undeclared (reported during evaluation)
             }
             case ExprKind::BitSelect:
                 return 1;
@@ -469,6 +478,8 @@ class Elaborator {
                     case BinaryOp::Neq:
                     case BinaryOp::CaseEq:
                     case BinaryOp::CaseNeq:
+                    case BinaryOp::WildEq:
+                    case BinaryOp::WildNeq:
                     case BinaryOp::Lt:
                     case BinaryOp::Le:
                     case BinaryOp::Gt:
@@ -480,6 +491,7 @@ class Elaborator {
                     case BinaryOp::Shr:
                     case BinaryOp::Ashl:
                     case BinaryOp::Ashr:
+                    case BinaryOp::Pow:
                         return selfWidth(c, *e.ops[0]);
                     default:
                         return std::max(selfWidth(c, *e.ops[0]), selfWidth(c, *e.ops[1]));
@@ -495,32 +507,101 @@ class Elaborator {
                 auto n = tryConst(c, *e.ops[0]);
                 return (n && *n >= 0 ? static_cast<int>(*n) : 1) * selfWidth(c, *e.ops[1]);
             }
+            case ExprKind::Cast:
+                return e.castWidth ? e.castWidth : selfWidth(c, *e.ops[0]);
+            default:
+                return 1;  // surface-only forms are removed by the specializer
         }
-        return 1;
     }
 
-    Bits constBits(uint64_t v, int selfW, size_t W) {
+    /// Verilog expression signedness: an expression is signed only if all its context-determined operands
+    /// are.
+    bool isSignedExpr(Ctx& c, const Expr& e) {
+        switch (e.kind) {
+            case ExprKind::Number:
+                return e.isSigned && !e.fill;
+            case ExprKind::Ident: {
+                auto it = c.sigs.find(e.name);
+                return it != c.sigs.end() && sigs_[static_cast<size_t>(it->second)].isSigned;
+            }
+            case ExprKind::Unary:
+                return (e.uop == UnaryOp::Plus || e.uop == UnaryOp::Minus || e.uop == UnaryOp::BitNot) &&
+                       isSignedExpr(c, *e.ops[0]);
+            case ExprKind::Binary:
+                switch (e.bop) {
+                    case BinaryOp::Add:
+                    case BinaryOp::Sub:
+                    case BinaryOp::Mul:
+                    case BinaryOp::Div:
+                    case BinaryOp::Mod:
+                    case BinaryOp::BitAnd:
+                    case BinaryOp::BitOr:
+                    case BinaryOp::BitXor:
+                    case BinaryOp::BitXnor:
+                        return isSignedExpr(c, *e.ops[0]) && isSignedExpr(c, *e.ops[1]);
+                    case BinaryOp::Pow:
+                    case BinaryOp::Shl:
+                    case BinaryOp::Shr:
+                    case BinaryOp::Ashl:
+                    case BinaryOp::Ashr:
+                        return isSignedExpr(c, *e.ops[0]);
+                    default:
+                        return false;
+                }
+            case ExprKind::Ternary:
+                return isSignedExpr(c, *e.ops[1]) && isSignedExpr(c, *e.ops[2]);
+            case ExprKind::Cast:
+                return e.castSign == 1 || (e.castSign == 0 && isSignedExpr(c, *e.ops[0]));
+            default:
+                return false;
+        }
+    }
+
+    Bits constBits(uint64_t v, int selfW, size_t W, bool signExt = false) {
         Bits r;
-        for (size_t i = 0; i < W; ++i)
-            r.push_back((static_cast<int>(i) < selfW && i < 64 && ((v >> i) & 1)) ? c1() : c0());
+        const bool neg = signExt && selfW > 0 && selfW <= 64 && ((v >> (selfW - 1)) & 1);
+        for (size_t i = 0; i < W; ++i) {
+            bool bit;
+            if (static_cast<int>(i) < selfW)
+                bit = i < 64 && ((v >> i) & 1);
+            else
+                bit = neg;
+            r.push_back(bit ? c1() : c0());
+        }
         return r;
     }
 
-    /// Evaluates `e` in a context of `W` bits (result has exactly W bits, zero-extended or truncated).
-    Bits eval(Ctx& c, const Expr& e, size_t W) {
+    /// Evaluates `e` in a context of `W` bits (result has exactly W bits). Operands are extended according to
+    /// the signedness of `e` itself.
+    Bits eval(Ctx& c, const Expr& e, size_t W) { return evalS(c, e, W, isSignedExpr(c, e)); }
+
+    Bits resizeS(Bits v, size_t W, bool sgn) {
+        const NodeId ext = (sgn && !v.empty()) ? v.back() : c0();
+        v.resize(W, ext);
+        return v;
+    }
+
+    /// `sgn`: the type of the enclosing context is signed, so narrower operands are sign-extended.
+    Bits evalS(Ctx& c, const Expr& e, size_t W, bool sgn) {
         switch (e.kind) {
             case ExprKind::Number:
-                if (e.isSigned) diag_.error(e.loc, "signed literals are not supported");
-                return constBits(e.value, e.width ? e.width : 32, W);
+                if (e.xzMask)
+                    diag_.error(e.loc,
+                                "X/Z/? bits are only allowed as wildcards in case labels, '==?' and 'inside' "
+                                "(CoreFlow synthesises 2-state logic)");
+                if (e.fill) {
+                    Bits r;
+                    for (size_t i = 0; i < W; ++i)
+                        r.push_back((!e.width || static_cast<int>(i) < e.width) && e.value ? c1() : c0());
+                    return r;
+                }
+                return constBits(e.value, e.width ? e.width : 32, W, sgn);
             case ExprKind::Ident: {
-                auto pit = c.params.find(e.name);
-                if (pit != c.params.end() && !c.sigs.count(e.name))
-                    return constBits(static_cast<uint64_t>(pit->second), 32, W);
                 Signal* s = lookup(c, e.name, e.loc);
                 if (!s) return Bits(W, c0());
                 Bits v;
                 for (int o = 0; o < s->width; ++o) v.push_back(readBit(*s, o));
-                return resizeTo(std::move(v), W);
+                return resizeS(std::move(v), W, sgn);
             }
             case ExprKind::BitSelect: {
                 Signal* s = lookup(c, e.name, e.loc);
@@ -532,8 +613,7 @@ class Elaborator {
                                            e.name + "'");
                     return Bits(W, c0());
                 }
-                Bits v{readBit(*s, off)};
-                return resizeTo(std::move(v), W);
+                return resizeS(Bits{readBit(*s, off)}, W, false);
             }
             case ExprKind::PartSelect: {
                 Signal* s = lookup(c, e.name, e.loc);
@@ -552,16 +632,16 @@ class Elaborator {
                 }
                 Bits v;
                 for (int o = std::min(a, bb); o <= std::max(a, bb); ++o) v.push_back(readBit(*s, o));
-                return resizeTo(std::move(v), W);
+                return resizeS(std::move(v), W, false);
             }
             case ExprKind::Unary:
-                return evalUnary(c, e, W);
+                return evalUnary(c, e, W, sgn);
             case ExprKind::Binary:
-                return evalBinary(c, e, W);
+                return evalBinary(c, e, W, sgn);
             case ExprKind::Ternary: {
                 Bits cond = eval(c, *e.ops[0], static_cast<size_t>(selfWidth(c, *e.ops[0])));
                 NodeId sel = reduceOr(cond);
-                Bits t = eval(c, *e.ops[1], W), f = eval(c, *e.ops[2], W);
+                Bits t = evalS(c, *e.ops[1], W, sgn), f = evalS(c, *e.ops[2], W, sgn);
                 return muxBits(sel, f, t);
             }
             case ExprKind::Concat: {
@@ -570,7 +650,7 @@ class Elaborator {
                     Bits part = eval(c, **it, static_cast<size_t>(selfWidth(c, **it)));
                     v.insert(v.end(), part.begin(), part.end());
                 }
-                return resizeTo(std::move(v), W);
+                return resizeS(std::move(v), W, false);
             }
             case ExprKind::Replicate: {
                 auto n = requireConst(c, *e.ops[0], "replication count");
@@ -582,25 +662,39 @@ class Elaborator {
                 Bits inner = eval(c, *e.ops[1], static_cast<size_t>(selfWidth(c, *e.ops[1])));
                 Bits v;
                 for (int64_t i = 0; i < *n; ++i) v.insert(v.end(), inner.begin(), inner.end());
-                return resizeTo(std::move(v), W);
+                return resizeS(std::move(v), W, false);
             }
+            case ExprKind::Cast: {
+                const Expr& in = *e.ops[0];
+                const bool innerSigned = isSignedExpr(c, in);
+                const size_t cw =
+                    e.castWidth ? static_cast<size_t>(e.castWidth) : static_cast<size_t>(selfWidth(c, in));
+                Bits v = in.kind == ExprKind::Number && in.fill
+                             ? eval(c, in, cw)
+                             : eval(c, in, static_cast<size_t>(selfWidth(c, in)));
+                v = resizeS(std::move(v), cw, innerSigned);
+                const bool castSigned = e.castSign == 1 || (e.castSign == 0 && innerSigned);
+                return resizeS(std::move(v), W, sgn && castSigned);
+            }
+            default:
+                diag_.error(e.loc, "internal error: unexpanded construct '" + exprToString(e) + "'");
+                return Bits(W, c0());
         }
-        return Bits(W, c0());
     }
     Bits resizeTo(Bits v, size_t W) {
         v.resize(W, c0());
         return v;
     }
 
-    Bits evalUnary(Ctx& c, const Expr& e, size_t W) {
+    Bits evalUnary(Ctx& c, const Expr& e, size_t W, bool sgn) {
         const Expr& a = *e.ops[0];
         switch (e.uop) {
             case UnaryOp::Plus:
-                return eval(c, a, W);
+                return evalS(c, a, W, sgn);
             case UnaryOp::BitNot:
-                return notBits(eval(c, a, W));
+                return notBits(evalS(c, a, W, sgn));
             case UnaryOp::Minus: {
-                Bits v = notBits(eval(c, a, W));
+                Bits v = notBits(evalS(c, a, W, sgn));
                 return addBits(v, Bits(W, c0()), c1());
             }
             default:
@@ -634,29 +728,114 @@ class Elaborator {
         return resizeTo(Bits{r}, W);
     }
 
-    Bits evalBinary(Ctx& c, const Expr& e, size_t W) {
+    // ---- arithmetic building blocks (all results are W bits, two's complement)
+    NodeId constBit(NodeId n, bool v) const {
+        return net_.type(n) == NodeType::Constant && net_.node(n).constValue == v;
+    }
+
+    Bits mulBits(const Bits& a, const Bits& bb) {
+        const size_t W = a.size();
+        Bits acc(W, c0());
+        for (size_t j = 0; j < W; ++j) {
+            if (constBit(bb[j], false)) continue;
+            Bits seg(acc.begin() + static_cast<long>(j), acc.end());
+            Bits pp;
+            for (size_t i = 0; i + j < W; ++i) pp.push_back(b_.mkAnd(a[i], bb[j]));
+            Bits sum = addBits(seg, pp, c0());
+            for (size_t i = 0; i < sum.size(); ++i) acc[j + i] = sum[i];
+        }
+        return acc;
+    }
+
+    /// Unsigned restoring division of W-bit operands; returns {quotient, remainder}.
+    std::pair<Bits, Bits> divModBits(const Bits& a, const Bits& bb) {
+        const size_t W = a.size();
+        Bits q(W, c0());
+        Bits rem(W + 1, c0());
+        Bits div = bb;
+        div.push_back(c0());  // W+1 bits
+        for (size_t k = W; k-- > 0;) {
+            Bits sh(W + 1, c0());  // rem = {rem[W-1:0], a[k]}
+            sh[0] = a[k];
+            for (size_t i = 0; i < W; ++i) sh[i + 1] = rem[i];
+            NodeId ge = b_.mkNot(ltBits(sh, div));
+            Bits diff = addBits(sh, notBits(div), c1());
+            rem = muxBits(ge, sh, diff);
+            q[k] = ge;
+        }
+        rem.resize(W);
+        return {q, rem};
+    }
+
+    Bits negBits(const Bits& v) { return addBits(notBits(v), Bits(v.size(), c0()), c1()); }
+
+    Bits divModSigned(const Bits& a, const Bits& bb, bool wantMod) {
+        const NodeId na = a.back(), nb = bb.back();
+        Bits aa = muxBits(na, a, negBits(a)), bbb = muxBits(nb, bb, negBits(bb));
+        auto qr = divModBits(aa, bbb);
+        if (wantMod)
+            return muxBits(na, qr.second, negBits(qr.second));  // remainder takes the dividend's sign
+        return muxBits(b_.mkXor(na, nb), qr.first, negBits(qr.first));
+    }
+
+    NodeId ltSigned(const Bits& a, const Bits& bb) {
+        Bits x = a, y = bb;
+        x.back() = b_.mkNot(x.back());
+        y.back() = b_.mkNot(y.back());
+        return ltBits(x, y);
+    }
+
+    Bits evalBinary(Ctx& c, const Expr& e, size_t W, bool sgn) {
         const Expr& l = *e.ops[0];
         const Expr& r = *e.ops[1];
         switch (e.bop) {
             case BinaryOp::Add:
             case BinaryOp::Sub: {
-                Bits a = eval(c, l, W), bb = eval(c, r, W);
+                Bits a = evalS(c, l, W, sgn), bb = evalS(c, r, W, sgn);
                 if (e.bop == BinaryOp::Add) return addBits(a, bb, c0());
                 return addBits(a, notBits(bb), c1());
             }
+            case BinaryOp::Mul:
+                return mulBits(evalS(c, l, W, sgn), evalS(c, r, W, sgn));
+            case BinaryOp::Div:
+            case BinaryOp::Mod: {
+                Bits a = evalS(c, l, W, sgn), bb = evalS(c, r, W, sgn);
+                const bool wantMod = e.bop == BinaryOp::Mod;
+                if (sgn) return divModSigned(a, bb, wantMod);
+                auto qr = divModBits(a, bb);
+                return wantMod ? qr.second : qr.first;
+            }
+            case BinaryOp::Pow:
+                return evalPow(c, e, W, sgn);
             case BinaryOp::BitAnd:
-                return bitwise(NodeType::And, eval(c, l, W), eval(c, r, W));
+                return bitwise(NodeType::And, evalS(c, l, W, sgn), evalS(c, r, W, sgn));
             case BinaryOp::BitOr:
-                return bitwise(NodeType::Or, eval(c, l, W), eval(c, r, W));
+                return bitwise(NodeType::Or, evalS(c, l, W, sgn), evalS(c, r, W, sgn));
             case BinaryOp::BitXor:
-                return bitwise(NodeType::Xor, eval(c, l, W), eval(c, r, W));
+                return bitwise(NodeType::Xor, evalS(c, l, W, sgn), evalS(c, r, W, sgn));
             case BinaryOp::BitXnor:
-                return bitwise(NodeType::Xnor, eval(c, l, W), eval(c, r, W));
+                return bitwise(NodeType::Xnor, evalS(c, l, W, sgn), evalS(c, r, W, sgn));
             case BinaryOp::LogicAnd:
             case BinaryOp::LogicOr: {
                 NodeId a = reduceOr(eval(c, l, static_cast<size_t>(selfWidth(c, l))));
                 NodeId bb = reduceOr(eval(c, r, static_cast<size_t>(selfWidth(c, r))));
                 return resizeTo(Bits{e.bop == BinaryOp::LogicAnd ? b_.mkAnd(a, bb) : b_.mkOr(a, bb)}, W);
+            }
+            case BinaryOp::WildEq:
+            case BinaryOp::WildNeq: {
+                if (r.kind != ExprKind::Number) {
+                    diag_.error(e.loc, "the right operand of '==?' / '!=?' must be a literal");
+                    return Bits(W, c0());
+                }
+                size_t Wc = static_cast<size_t>(std::max(selfWidth(c, l), selfWidth(c, r)));
+                Bits a = eval(c, l, Wc);
+                Bits pat = constBits(r.value, r.width ? r.width : 32, Wc, false);
+                Bits keep;
+                for (size_t i = 0; i < Wc; ++i)
+                    if (!(i < 64 && ((r.xzMask >> i) & 1)))
+                        keep.push_back(b_.mk(NodeType::Xnor, a[i], pat[i]));
+                NodeId eq = reduce(NodeType::And, keep);
+                return resizeTo(Bits{e.bop == BinaryOp::WildEq ? eq : b_.mkNot(eq)}, W);
             }
             case BinaryOp::Eq:
             case BinaryOp::Neq:
@@ -669,7 +848,11 @@ class Elaborator {
                 if (e.bop == BinaryOp::CaseEq || e.bop == BinaryOp::CaseNeq)
                     diag_.warning(e.loc, "'===' / '!==' are treated as '==' / '!=' (2-state logic)");
                 size_t Wc = static_cast<size_t>(std::max(selfWidth(c, l), selfWidth(c, r)));
-                Bits a = eval(c, l, Wc), bb = eval(c, r, Wc);
+                const bool opSigned = isSignedExpr(c, l) && isSignedExpr(c, r);
+                Bits a = evalS(c, l, Wc, opSigned), bb = evalS(c, r, Wc, opSigned);
+                auto lt = [&](const Bits& x, const Bits& y) {
+                    return opSigned ? ltSigned(x, y) : ltBits(x, y);
+                };
                 NodeId res;
                 switch (e.bop) {
                     case BinaryOp::Eq:
@@ -681,47 +864,77 @@ class Elaborator {
                         res = b_.mkNot(eqBits(a, bb));
                         break;
                     case BinaryOp::Lt:
-                        res = ltBits(a, bb);
+                        res = lt(a, bb);
                         break;
                     case BinaryOp::Gt:
-                        res = ltBits(bb, a);
+                        res = lt(bb, a);
                         break;
                     case BinaryOp::Le:
-                        res = b_.mkNot(ltBits(bb, a));
+                        res = b_.mkNot(lt(bb, a));
                         break;
                     default:
-                        res = b_.mkNot(ltBits(a, bb));
+                        res = b_.mkNot(lt(a, bb));
                         break;
                 }
                 return resizeTo(Bits{res}, W);
             }
             case BinaryOp::Shl:
             case BinaryOp::Shr:
-                return evalShift(c, e, W);
             case BinaryOp::Ashl:
             case BinaryOp::Ashr:
-                diag_.error(e.loc,
-                            "arithmetic shifts ('<<<', '>>>') are signed operations and are not supported");
-                return Bits(W, c0());
-            case BinaryOp::Mul:
-            case BinaryOp::Div:
-            case BinaryOp::Mod:
-            case BinaryOp::Pow:
-                diag_.error(e.loc, std::string("operator '") + toString(e.bop) +
-                                       "' is not supported (only '+' and '-' arithmetic is implemented)");
-                return Bits(W, c0());
+                return evalShift(c, e, W, sgn);
+            default:
+                break;
         }
         return Bits(W, c0());
     }
 
-    Bits evalShift(Ctx& c, const Expr& e, size_t W) {
-        const bool left = e.bop == BinaryOp::Shl;
-        Bits a = eval(c, *e.ops[0], W);
+    Bits evalPow(Ctx& c, const Expr& e, size_t W, bool sgn) {
+        const Expr& l = *e.ops[0];
+        const Expr& r = *e.ops[1];
+        auto base = tryConst(c, l);
+        if (auto k = tryConst(c, r)) {
+            Bits a = evalS(c, l, W, sgn);
+            Bits res = constBits(1, 32, W);
+            for (int64_t i = 0; i < *k && i < 4096; ++i) res = mulBits(res, a);
+            return res;
+        }
+        if (base && *base == 2) {  // 2 ** n == 1 << n
+            Bits one = constBits(1, 32, W);
+            Bits amt = eval(c, r, static_cast<size_t>(selfWidth(c, r)));
+            Bits cur = one;
+            size_t stage = 0;
+            for (; stage < amt.size() && (size_t{1} << stage) < W; ++stage) {
+                size_t k = size_t{1} << stage;
+                Bits shifted(W, c0());
+                for (size_t i = k; i < W; ++i) shifted[i] = cur[i - k];
+                cur = muxBits(amt[stage], cur, shifted);
+            }
+            Bits high(amt.begin() + static_cast<long>(std::min(stage, amt.size())), amt.end());
+            if (!high.empty()) {
+                NodeId big = reduceOr(high);
+                for (auto& bit : cur) bit = b_.mkAnd(b_.mkNot(big), bit);
+            }
+            return cur;
+        }
+        diag_.error(e.loc, "'**' needs a constant exponent (or the base 2)");
+        return Bits(W, c0());
+    }
+
+    Bits evalShift(Ctx& c, const Expr& e, size_t W, bool sgn) {
+        const bool left = e.bop == BinaryOp::Shl || e.bop == BinaryOp::Ashl;
+        const bool arith =
+            e.bop == BinaryOp::Ashr && sgn;  // '>>>' shifts in the sign bit only for signed operands
+        Bits a = evalS(c, *e.ops[0], W, sgn);
+        const NodeId fill = arith ? a.back() : c0();
         if (auto k = tryConst(c, *e.ops[1])) {
-            Bits r(W, c0());
+            Bits r(W, left ? c0() : fill);
             for (size_t i = 0; i < W; ++i) {
                 int64_t src = left ? static_cast<int64_t>(i) - *k : static_cast<int64_t>(i) + *k;
-                if (*k >= 0 && src >= 0 && src < static_cast<int64_t>(W)) r[i] = a[static_cast<size_t>(src)];
+                if (*k >= 0 && src >= 0 && src < static_cast<int64_t>(W))
+                    r[i] = a[static_cast<size_t>(src)];
+                else if (!left && !(*k >= 0))
+                    r[i] = c0();
             }
             return r;
         }
@@ -730,7 +943,7 @@ class Elaborator {
         size_t stage = 0;
         for (; stage < amt.size() && (size_t{1} << stage) < W; ++stage) {
             size_t k = size_t{1} << stage;
-            Bits shifted(W, c0());
+            Bits shifted(W, left ? c0() : fill);
             for (size_t i = 0; i < W; ++i) {
                 if (left) {
                     if (i >= k) shifted[i] = cur[i - k];
@@ -740,9 +953,9 @@ class Elaborator {
             cur = muxBits(amt[stage], cur, shifted);
         }
         Bits high(amt.begin() + static_cast<long>(std::min(stage, amt.size())), amt.end());
-        if (!high.empty()) {  // shifting by >= W gives zero
+        if (!high.empty()) {  // shifting by >= W gives zero (or the sign for '>>>')
             NodeId big = reduceOr(high);
-            for (auto& bit : cur) bit = b_.mkAnd(b_.mkNot(big), bit);
+            for (auto& bit : cur) bit = b_.mkMux(big, bit, left ? c0() : fill);
         }
         return cur;
     }
@@ -808,6 +1021,16 @@ class Elaborator {
         switch (s.kind) {
             case StmtKind::Empty:
                 return;
+            case StmtKind::For:
+            case StmtKind::While:
+            case StmtKind::Repeat:
+            case StmtKind::Foreach:
+            case StmtKind::Call:
+            case StmtKind::Return:
+            case StmtKind::Break:
+            case StmtKind::Continue:
+            case StmtKind::DeclStmt:
+                throw CoreFlowError("internal error: statement not removed by specialisation");
             case StmtKind::Block:
                 for (const auto& st : s.body) execStmt(c, *st, blk);
                 return;
@@ -825,9 +1048,9 @@ class Elaborator {
                 Bits v = eval(c, *s.rhs, W);
                 for (size_t i = 0; i < bits.size(); ++i) {
                     Signal& sig = sigs_[static_cast<size_t>(bits[i].sig)];
-                    if (sig.net != NetKind::Reg) {
+                    if (sig.net != NetKind::Reg && sig.net != NetKind::Logic) {
                         diag_.error(s.loc, "procedural assignment to '" + sig.name +
-                                               "' which is not declared as 'reg'");
+                                               "' which is not declared as 'reg' (or 'logic')");
                         return;
                     }
                     const BitKey key{bits[i].sig, bits[i].off};
@@ -897,7 +1120,8 @@ class Elaborator {
                     M[k] =
                         ti->second == ei->second ? ti->second : b_.mkMux(cond, ei->second, ti->second, loc);
                 } else if (blk.seq) {  // an unassigned path keeps the register value
-                    NodeId hold = sigs_[static_cast<size_t>(k.first)].bits[static_cast<size_t>(k.second)];
+                    const Signal& hs = sigs_[static_cast<size_t>(k.first)];
+                    NodeId hold = hs.isTemp ? c0() : hs.bits[static_cast<size_t>(k.second)];
                     NodeId tv = hasT ? ti->second : hold, ev = hasE ? ei->second : hold;
                     M[k] = tv == ev ? tv : b_.mkMux(cond, ev, tv, loc);
                 } else {  // comb block: the value on the assigned path; the enable is tracked in `cond`
@@ -943,7 +1167,7 @@ class Elaborator {
             for (auto* it : items)
                 for (const auto& l : it->labels) {
                     auto v = tryConst(c, *l);
-                    if (!v)
+                    if (!v || (l->kind == ExprKind::Number && l->xzMask))
                         allConst = false;
                     else if (*v >= 0 && *v < (int64_t{1} << Wsub))
                         seen.insert(*v);
@@ -960,7 +1184,18 @@ class Elaborator {
             }
             const CaseItem& item = *items[idx];
             Bits matches;
-            for (const auto& l : item.labels) matches.push_back(eqBits(subject, eval(c, *l, Ws)));
+            for (const auto& l : item.labels) {
+                if (l->kind == ExprKind::Number && l->xzMask) {  // casez / casex wildcard label
+                    Bits pat = constBits(l->value, l->width ? l->width : 32, Ws, false);
+                    Bits keep;
+                    for (size_t i = 0; i < Ws; ++i)
+                        if (!(i < 64 && ((l->xzMask >> i) & 1)))
+                            keep.push_back(b_.mk(NodeType::Xnor, subject[i], pat[i]));
+                    matches.push_back(reduce(NodeType::And, keep));
+                } else {
+                    matches.push_back(eqBits(subject, eval(c, *l, Ws)));
+                }
+            }
             NodeId cond = reduceOr(matches);
             execBranch(
                 c, cond, blk, item.loc, [&] { execStmt(c, *item.body, blk); }, [&] { chain(idx + 1); });
@@ -1105,6 +1340,11 @@ class Elaborator {
         for (const BitKey& key : keys) {
             Signal& sig = sigs_[static_cast<size_t>(key.first)];
             const NodeId hold = sig.bits[static_cast<size_t>(key.second)];
+            if (sig.isTemp) {  // a temporary of an inlined function: plain combinational wire, not a register
+                auto ti = normal.state.find(key);
+                drive(sig, key.second, ti != normal.state.end() ? ti->second : c0(), DrvAlways, ab.loc);
+                continue;
+            }
             PendingReg r;
             r.kind = RegKind::Dff;
             r.d = finalValue(normal, key, hold);
@@ -1260,20 +1500,16 @@ class Elaborator {
     }
 
     // ================================================================== module elaboration
-    Ctx* elabModule(const Module& m, const std::string& prefix, const Instance* inst, Ctx* parent, int depth,
-                    bool isTop) {
+    Ctx* elabModule(const Module& surface, const std::string& prefix, const Instance* inst, Ctx* parent,
+                    int depth, bool isTop) {
         if (depth > 32) {
-            diag_.error(m.loc, "module hierarchy too deep (recursive instantiation of '" + m.name + "'?)");
+            diag_.error(surface.loc,
+                        "module hierarchy too deep (recursive instantiation of '" + surface.name + "'?)");
             return nullptr;
         }
-        ctxs_.push_back(std::make_unique<Ctx>());
-        Ctx* c = ctxs_.back().get();
-        c->mod = &m;
-        c->prefix = prefix;
-        c->inst = inst;
-        // parameters: defaults, then overrides from the instantiation
+        // parameter overrides (positional or named) of this instance
         std::vector<const ParamDecl*> overridable;
-        for (const auto& p : m.params)
+        for (const auto& p : surface.params)
             if (!p.isLocal) overridable.push_back(&p);
         std::map<std::string, int64_t> overrides;
         if (inst && parent) {
@@ -1282,37 +1518,37 @@ class Elaborator {
                 std::string pname = pc.name;
                 if (pname.empty()) {
                     if (i >= overridable.size()) {
-                        diag_.error(pc.loc, "too many parameter overrides for module '" + m.name + "'");
+                        diag_.error(pc.loc, "too many parameter overrides for module '" + surface.name + "'");
                         break;
                     }
                     pname = overridable[i]->name;
                 } else if (std::none_of(overridable.begin(), overridable.end(),
                                         [&](auto* p) { return p->name == pname; })) {
-                    diag_.error(pc.loc, "module '" + m.name + "' has no parameter '" + pname + "'");
+                    diag_.error(pc.loc, "module '" + surface.name + "' has no parameter '" + pname + "'");
                     continue;
                 }
                 if (auto v = requireConst(*parent, *pc.expr, "parameter override")) overrides[pname] = *v;
             }
         }
-        for (const auto& p : m.params) {
-            auto ov = overrides.find(p.name);
-            if (!p.isLocal && ov != overrides.end()) {
-                c->params[p.name] = ov->second;
-                continue;
-            }
-            if (auto v = requireConst(*c, *p.value, "parameter value"))
-                c->params[p.name] = *v;
-            else
-                c->params[p.name] = 0;
-        }
+        // expand generate blocks, loops, functions, typedefs ... for these parameter values
+        const size_t errsBefore = diag_.errorCount();
+        const Module& m = spec_.specialize(surface, overrides);
+        if (diag_.errorCount() > errsBefore) return nullptr;
+        ctxs_.push_back(std::make_unique<Ctx>());
+        Ctx* c = ctxs_.back().get();
+        c->mod = &m;
+        c->prefix = prefix;
+        c->inst = inst;
         buildSignals(*c, isTop);
 
         for (const Decl& d : m.decls)
             if (d.init) {
                 Signal* s = lookup(*c, d.name, d.loc);
                 if (!s) continue;
-                if (s->net == NetKind::Reg) {
-                    diag_.error(d.loc, "initialiser on 'reg " + d.name + "' is not supported");
+                if (s->net == NetKind::Reg || s->net == NetKind::Logic) {
+                    diag_.error(d.loc,
+                                "initial value on variable '" + d.name +
+                                    "' is not synthesizable (declare a 'wire', use 'assign', or reset it)");
                     continue;
                 }
                 size_t W = std::max<size_t>(static_cast<size_t>(s->width),
@@ -1412,16 +1648,28 @@ class Elaborator {
     std::vector<PortInfo> ports_;
     std::vector<PendingReg> pending_;
     ElabOptions opts_;
+    Specializer spec_;
     State* curState_ = nullptr;
     std::set<std::string>* readSet_ = nullptr;
 };
 
 }  // namespace
 
+namespace {
+void collectInstantiated(const Items& it, std::set<std::string>& out) {
+    for (const auto& i : it.instances) out.insert(i.moduleName);
+    for (const auto& g : it.gens) {
+        if (g.body) collectInstantiated(*g.body, out);
+        if (g.elseBody) collectInstantiated(*g.elseBody, out);
+        for (const auto& a : g.arms)
+            if (a.body) collectInstantiated(*a.body, out);
+    }
+}
+}  // namespace
+
 std::string findTopModule(const Design& design, Diagnostics& diag) {
     std::set<std::string> instantiated;
-    for (const auto& m : design.modules)
-        for (const auto& i : m.instances) instantiated.insert(i.moduleName);
+    for (const auto& m : design.modules) collectInstantiated(m, instantiated);
     std::vector<std::string> tops;
     for (const auto& m : design.modules)
         if (!instantiated.count(m.name)) tops.push_back(m.name);

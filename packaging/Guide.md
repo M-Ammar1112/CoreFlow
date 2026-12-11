@@ -1,13 +1,15 @@
 # CoreFlow guide
 
-CoreFlow turns a combinational Verilog-2005 module into an optimised gate-level netlist and checks that the
+CoreFlow turns a Verilog-2005 / SystemVerilog module into an optimised gate-level netlist and checks that the
 netlist still behaves like the source. This package contains a **statically linked** `coreflow` executable:
 it needs no installed libraries and runs on any Linux machine of the same CPU architecture (see `BUILD_INFO.txt`).
 
 ```
 coreflow-<version>-<os>-<arch>/
   bin/coreflow          the tool
-  examples/*.v          18 sample designs
+  examples/*.v          sample combinational designs
+  examples/sequential/  flip-flop / latch / FSM designs
+  examples/systemverilog/  SystemVerilog designs (arithmetic, generate, enums, structs, memories, ...)
   libraries/*.json      the built-in gate libraries (generic, nand, nor) - also usable as templates
   configs/*.yaml        sample configuration
   Guide.md  README.md  LICENSE  BUILD_INFO.txt
@@ -124,14 +126,26 @@ interpreter that shares no code with the synthesiser. Check any netlist with
 
 ## 6. Writing designs CoreFlow accepts
 
-Combinational Verilog-2005: `assign`, `always @*` with blocking assignments, `if`/`case`, parameters,
-module hierarchy, bit/part-selects with constant indices, vectors up to any width, the usual bitwise, logical,
-reduction, `+ - == != < <= > >=`, shifts, `?:`, concatenation and replication.
+CoreFlow reads Verilog-2005 (`.v`) and the **synthesizable subset of SystemVerilog** (IEEE 1800-2017, `.sv`) - both
+through the same front end - and handles combinational and single-clock sequential designs.
 
-Rejected with a `file:line:col: error:` message: clocked/sequential logic, `initial`, non-blocking `<=`,
-inferred latches, combinational loops, multiple drivers, undriven or undeclared signals, `signed`,
-`x`/`z` literals, `* / % **`, `generate`/`for`/`function`/`task`, variable bit-selects, `inout`, gate
-primitives. The complete list is in the project's `docs/VERILOG_SUBSET.md`.
+Accepted, among others: `assign`, `always @*` / `always_comb` / `always_ff` / `always_latch`, `logic` / `int` / `signed`
+types, `typedef`, `enum`, packed `struct`/`union`, packages and `import`, parameters, `generate` (`for`/`if`/`case`),
+functions and tasks (inlined), `for`/`repeat`/`foreach` loops with constant bounds (unrolled) with `break`/`continue`,
+arrays and memories (constant or dynamic index), indexed part-selects `x[i +: 4]`, `+ - * / % **`, signed arithmetic
+with `$signed`/`$unsigned`/size casts, `case`/`casez`/`inside` with wildcard labels, gate primitives (`and`, `or`, `xor`, ...),
+flip-flops/latches with asynchronous reset/set, module hierarchy (named, positional, `.name`, `.*`), and the macro
+preprocessor (`` `define ``, `` `ifdef ``, `` `include ``, ...). Examples are in `examples/systemverilog/`.
+
+Rejected with a `file:line:col: error:` message: `initial`, delays, `while`/`forever` loops, interfaces, classes,
+`real`/`string`, `inout`/tri-state, `x`/`z` literals outside case labels and wildcard comparisons, multiple clocks or
+derived clocks, inferred latches in `always_comb`, combinational loops, multiple drivers, undriven or undeclared
+signals. Division by zero gives an all-ones quotient. The complete list is in the project's `docs/VERILOG_SUBSET.md`.
+
+Big designs: multipliers, dividers and memories expand into many gates (a 16x16 multiplier is about 1000 gates). The
+tool prints what it is doing at each stage and each optimisation round (use `-q` to silence it, `-v` for more); for
+netlists above 400 cells the SVG is skipped but the DOT files are written. Verification of such designs may fall back
+from a BDD proof to simulation (`SIMULATION_PASSED`).
 
 ## 7. Custom gate libraries
 
@@ -143,7 +157,8 @@ are **illustrative estimates, not silicon data**.
 ## 8. Troubleshooting
 
 * `RTL rejected` - read the message; it names the file, line, column and reason.
-* SVG not produced - install Graphviz (`dot`); DOT files are still written.
+* SVG not produced - install Graphviz (`dot`), or the netlist has more than 400 cells (too large to lay out); DOT files are still written.
+* The tool seems silent for a while on a big design - run without `-q`: each stage and optimisation round is logged, and the same log is saved in `logs/synthesis.log`.
 * A strategy shows 0 % gain - no strictly better mapping was found; the unoptimised mapping is kept.
 * Large designs: verification may report `INCONCLUSIVE` (BDD limit) or fall back to random simulation;
   see `reports/verification.rpt` for exactly what was checked.

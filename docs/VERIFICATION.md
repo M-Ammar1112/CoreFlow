@@ -18,5 +18,10 @@ Overall status (`decideOverall` in `src/synthesis/flow.cpp`):
   covers lowered network vs netlist only, and the report says so.
 * `INCONCLUSIVE` otherwise. Random simulation is never reported as a proof.
 
+Language features: the RTL interpreter executes the same specialised (core) program as the elaborator but
+implements signed/unsigned arithmetic, `* / % **`, shifts, casts and wildcard comparison independently; the
+arithmetic examples under `examples/systemverilog/` are additionally cross-checked against Icarus Verilog in CTest
+(division by zero excluded: CoreFlow defines it as an all-ones quotient, simulators give `x`).
+
 Limits: the RTL interpreter handles signals up to 64 bits; BDDs can blow up on multiplier-like
 structure (hence the limits and the INCONCLUSIVE status); the DPLL solver is meant for small miters.

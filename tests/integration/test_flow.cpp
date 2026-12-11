@@ -131,6 +131,25 @@ TEST_CASE("Flow: sequential examples map to flip-flops and latches", "[integrati
     }
 }
 
+TEST_CASE("Flow: SystemVerilog examples synthesize and are never non-equivalent", "[integration][flow][sv]") {
+    std::vector<std::string> files;
+    for (auto& e : fs::directory_iterator(std::string(COREFLOW_SOURCE_DIR) + "/examples/systemverilog"))
+        if (e.path().extension() == ".sv") files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+    REQUIRE(files.size() >= 15);
+    for (const auto& f : files) {
+        for (Strategy s : {Strategy::Basic, Strategy::Hybrid}) {
+            DYNAMIC_SECTION(fs::path(f).filename().string() << " / " << toString(s)) {
+                Logger log;
+                SynthesisResult r = runSynthesis(makeConfig(f, s, "generic", Objective::Area), log);
+                CHECK(r.verification.overall != EquivStatus::NotEquivalent);
+                CHECK(r.verification.overall != EquivStatus::NotRun);
+                CHECK_FALSE(r.netlistVerilog.empty());
+            }
+        }
+    }
+}
+
 TEST_CASE("Flow: counter4 is proven equivalent by induction", "[integration][flow][seq]") {
     Logger log;
     SynthesisResult r =

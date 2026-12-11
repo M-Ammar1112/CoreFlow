@@ -170,8 +170,12 @@ int cmdSynth(const Args& a, Logger& log) {
     std::cout << "\nOutputs written to: " << out.directory << "\n  netlist: "
               << (fs::path(out.directory) / "results" / (r.designName + ".netlist.v")).string()
               << "\n  report : " << (fs::path(out.directory) / "reports" / "summary.rpt").string() << "\n";
-    if (r.config.output.generateGraphs && !out.svgGenerated)
-        std::cout << "  (SVG not generated: Graphviz 'dot' unavailable; DOT files were written)\n";
+    if (r.config.output.generateGraphs && out.svgSkippedLarge)
+        std::cout << "  (SVG skipped: " << r.analysis.cellCount
+                  << " cells is too large for a Graphviz layout; "
+                  << "the DOT files were written)\n";
+    else if (r.config.output.generateGraphs && !out.svgGenerated)
+        std::cout << "  (SVG not generated: Graphviz 'dot' unavailable or failed; DOT files were written)\n";
     return r.verification.overall == EquivStatus::NotEquivalent ? kNotEquivalent : kOk;
 }
 

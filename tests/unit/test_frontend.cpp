@@ -77,14 +77,11 @@ TEST_CASE("Parser: ANSI and non-ANSI headers, always/case/if", "[frontend][parse
 TEST_CASE("Parser: unsupported constructs are rejected explicitly", "[frontend][parser]") {
     REQUIRE_THROWS_WITH(parse("module m(input a, output y); initial y = a; endmodule"),
                         ContainsSubstring("unsupported construct"));
-    REQUIRE_THROWS_WITH(parse("module m(input a, output y); assign y = a[1+:2]; endmodule"),
-                        ContainsSubstring("indexed part-selects"));
-    REQUIRE_THROWS_WITH(parse("module m(input a, output y); assign y = $signed(a); endmodule"),
-                        ContainsSubstring("system function"));
-    REQUIRE_THROWS_WITH(parse("module m(input a, output y); assign y = 1'bz; endmodule"),
-                        ContainsSubstring("X/Z"));
-    REQUIRE_THROWS_WITH(parse("module m(input a, output y); generate endgenerate endmodule"),
-                        ContainsSubstring("generate"));
+    REQUIRE_THROWS_WITH(parse("interface i; endinterface"), ContainsSubstring("interface"));
+    REQUIRE_THROWS_WITH(parse("module m(input a, output y); assign #5 y = a; endmodule"),
+                        ContainsSubstring("delays"));
+    REQUIRE_THROWS_WITH(parse("module m(input a, output y); real r; assign y = a; endmodule"),
+                        ContainsSubstring("real"));
 }
 
 TEST_CASE("Parser: syntax errors carry file:line:col", "[frontend][parser]") {

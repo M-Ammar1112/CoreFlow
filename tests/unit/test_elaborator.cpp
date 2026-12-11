@@ -138,10 +138,11 @@ TEST_CASE("Semantic errors: each is detected and located", "[elab][errors]") {
                ContainsSubstring("latch"));
     CHECK_THAT(err("module m(input a, output reg y); always @(*) y <= a; endmodule"),
                ContainsSubstring("non-blocking"));
-    CHECK_THAT(err("module m(input [3:0] a, input [3:0] b, output [7:0] y); assign y = a * b; endmodule"),
-               ContainsSubstring("not supported"));
-    CHECK_THAT(err("module m(input signed [3:0] a, output [3:0] y); assign y = a; endmodule"),
-               ContainsSubstring("signed"));
+    CHECK_THAT(err("module m(input [3:0] a, output [3:0] y); assign y = a ** a; endmodule"),
+               ContainsSubstring("constant exponent"));
+    CHECK_THAT(err("module m(output [3:0] y); genvar g; for (g = 0; g < 2; g = g + 1) begin : b "
+                   "assign y[g] = 1; end endmodule"),
+               ContainsSubstring("never driven"));
     CHECK_THAT(err("module m(input [3:0] a, output y); assign y = a[9]; endmodule"),
                ContainsSubstring("out of range"));
     CHECK_THAT(err("module m(input a, output y); foo u(.a(a), .y(y)); endmodule"),

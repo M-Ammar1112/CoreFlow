@@ -2,12 +2,29 @@
 
 ## 0.1.0 (unreleased)
 
+### SystemVerilog (IEEE 1800-2017 synthesizable subset)
+
+* New preprocessor (`define/`ifdef/`include), full SystemVerilog lexer and parser, and a *specializer* pass that
+  resolves parameters, packages, typedefs/enums/packed structs and unions, `generate`, loop unrolling, function/task
+  inlining and memories before elaboration (shared by the elaborator and the RTL interpreter).
+* Signed arithmetic with IEEE context rules, `* / % **`, `>>>`, casts, `inside`, wildcard `casez`/`==?`, indexed
+  part-selects and dynamic bit/word selects, gate primitives, `logic`/`int`/`always_ff`/`always_comb`.
+* Progress log for big designs (parse/elaborate/map/optimise/verify stages), SVG rendering skipped above 400 cells.
+* `examples/systemverilog/` (15 designs), unit tests against C++ reference models, Icarus `-g2012` cross-checks.
+* Fixed: function results not assigned on every path no longer infer latches; constant-false `if` guards around
+  out-of-range indices (after unrolling) are pruned instead of rejected.
+
+### Sequential synthesis
+
+* Flip-flops, latches, asynchronous reset/set, sequential verification (`DFF`/`DFFR`/`DFFS`/`DLATCH` cells).
+
+### Core
+
 First functional version.
 
 * Verilog-2005 combinational subset front end (lexer, parser, AST, elaboration with width inference,
   bit-level lowering, hierarchy, parameters, `always @*` symbolic execution).
-* Rejection of sequential logic, latches, combinational loops, multiple drivers, undeclared/undriven
-  signals, signed arithmetic and X/Z.
+* Rejection of combinational loops, multiple drivers, undeclared/undriven signals and X/Z values.
 * Bit-level DAG IR, rule-based optimisation passes and a cost-gated pass manager.
 * ROBDD, AIG (strash, rewriting, balancing) and Quine-McCluskey engines; strategies basic/bdd/aig/qm/hybrid.
 * Library-driven technology mapping (3-input cut matching) with generic, NAND-only and NOR-only JSON libraries.

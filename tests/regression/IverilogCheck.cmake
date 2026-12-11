@@ -17,6 +17,11 @@ if(NOT DEFINED OBJECTIVE)
 endif()
 
 get_filename_component(name "${DESIGN}" NAME_WE)
+get_filename_component(ext "${DESIGN}" LAST_EXT)
+set(GEN -g2005)
+if(ext STREQUAL ".sv")
+  set(GEN -g2012)
+endif()
 set(run "${WORKDIR}/${name}_${STRATEGY}_${LIBRARY}_${OBJECTIVE}")
 file(REMOVE_RECURSE "${run}")
 
@@ -31,12 +36,12 @@ set(tb "${run}/results/${name}_tb.v")
 set(nl "${run}/results/${name}.netlist.v")
 set(cells "${run}/results/coreflow_cells.v")
 
-execute_process(COMMAND "${IVERILOG}" -g2005 -o "${run}/rtl.vvp" "${tb}" "${DESIGN}"
+execute_process(COMMAND "${IVERILOG}" ${GEN} -o "${run}/rtl.vvp" "${tb}" "${DESIGN}"
                 RESULT_VARIABLE rc ERROR_VARIABLE err)
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "iverilog failed on the RTL:\n${err}")
 endif()
-execute_process(COMMAND "${IVERILOG}" -g2005 -o "${run}/net.vvp" "${tb}" "${nl}" "${cells}"
+execute_process(COMMAND "${IVERILOG}" ${GEN} -o "${run}/net.vvp" "${tb}" "${nl}" "${cells}"
                 RESULT_VARIABLE rc ERROR_VARIABLE err)
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "iverilog failed on the generated netlist:\n${err}")

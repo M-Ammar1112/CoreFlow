@@ -8,14 +8,21 @@ namespace {
 
 const std::unordered_set<std::string_view>& keywords() {
     static const std::unordered_set<std::string_view> k = {
-        "module",    "endmodule",   "input",     "output",      "inout",        "wire",    "reg",
-        "assign",    "always",      "always_ff", "always_comb", "always_latch", "begin",   "end",
-        "if",        "else",        "case",      "casez",       "casex",        "endcase", "default",
-        "parameter", "localparam",  "signed",    "unsigned",    "integer",      "initial", "posedge",
-        "negedge",   "or",          "generate",  "endgenerate", "genvar",       "for",     "while",
-        "function",  "endfunction", "task",      "endtask",     "tri",          "supply0", "supply1",
-        "real",      "time",        "defparam",  "repeat",      "forever",      "fork",    "join",
-        "wait"};
+        "module",     "endmodule",   "input",        "output",      "inout",        "wire",     "reg",
+        "assign",     "always",      "always_ff",    "always_comb", "always_latch", "begin",    "end",
+        "if",         "else",        "case",         "casez",       "casex",        "endcase",  "default",
+        "parameter",  "localparam",  "signed",       "unsigned",    "integer",      "initial",  "posedge",
+        "negedge",    "or",          "generate",     "endgenerate", "genvar",       "for",      "while",
+        "function",   "endfunction", "task",         "endtask",     "tri",          "supply0",  "supply1",
+        "real",       "time",        "defparam",     "repeat",      "forever",      "fork",     "join",
+        "wait",       "logic",       "bit",          "byte",        "shortint",     "int",      "longint",
+        "typedef",    "enum",        "struct",       "union",       "packed",       "package",  "endpackage",
+        "import",     "automatic",   "static",       "return",      "break",        "continue", "unique",
+        "unique0",    "priority",    "inside",       "iff",         "var",          "const",    "void",
+        "foreach",    "interface",   "endinterface", "modport",     "class",        "endclass", "program",
+        "endprogram", "type",        "do",           "final",       "wand",         "wor",      "assert",
+        "assume",     "cover",       "property",     "sequence",    "string",       "chandle",  "event",
+        "shortreal",  "ref",         "export"};
     return k;
 }
 
@@ -122,10 +129,37 @@ class Lexer {
             while (isIdChar(peek())) t.text += get();
             return t;
         }
+        if (c == '\'' &&
+            (peek(1) == '0' || peek(1) == '1' || peek(1) == 'x' || peek(1) == 'X' || peek(1) == 'z' ||
+             peek(1) == 'Z') &&
+            !std::isalnum(static_cast<unsigned char>(peek(2))) &&
+            peek(2) != '_') {  // '0 '1 'x 'z fill literals
+            get();
+            char d = get();
+            t.kind = TokKind::Number;
+            t.fill = true;
+            if (d == '0' || d == '1') {
+                t.value = d == '1' ? 1u : 0u;
+            } else {
+                t.hasXz = true;
+                t.xzMask = ~uint64_t{0};
+            }
+            return t;
+        }
         if (std::isdigit(static_cast<unsigned char>(c)) ||
             (c == '\'' && std::isalpha(static_cast<unsigned char>(peek(1)))))
             return number(t);
-        if (c == '"') fail(t.loc, "string literals are not supported");
+        if (c == '"') {  // string literal (only meaningful in ignored system tasks)
+            get();
+            while (pos_ < s_.size() && peek() != '"') {
+                if (peek() == '\\' && pos_ + 1 < s_.size()) get();
+                t.text += get();
+            }
+            if (pos_ >= s_.size()) fail(t.loc, "unterminated string literal");
+            get();
+            t.kind = TokKind::String;
+            return t;
+        }
         return symbol(t);
     }
 
@@ -147,7 +181,7 @@ class Lexer {
             line_ = sl;
             col_ = sc;
         }
-        if (peek() != '\'') {  // plain decimal
+        if (peek() != '\'' || peek(1) == '(') {  // plain decimal (also `4'(expr)`: size cast)
             if (sizeDigits.size() > 20) fail(t.loc, "decimal literal too large (limit: 64 bits)");
             unsigned long long v = std::stoull(sizeDigits);
             t.value = v;
@@ -155,6 +189,8 @@ class Lexer {
             for (unsigned long long x = v; x; x >>= 1) ++bits;
             t.width = 0;
             t.sized = false;
+            t.isSigned =
+                bits < 32;  // an unbased decimal literal is a signed integer (unless it needs 32+ bits)
             if (bits > 32) {
                 t.width = bits;
             }
@@ -210,8 +246,10 @@ class Lexer {
         } else {
             for (char ch : digits) {
                 int d;
+                bool xzDigit = false;
                 if (ch == 'x' || ch == 'X' || ch == 'z' || ch == 'Z' || ch == '?') {
                     t.hasXz = true;
+                    xzDigit = true;
                     d = 0;
                 } else if (std::isdigit(static_cast<unsigned char>(ch)))
                     d = ch - '0';
@@ -223,6 +261,7 @@ class Lexer {
                 if (usedBits + radixBits > 64 && v >> (64 - radixBits))
                     fail(t.loc, "literal wider than 64 bits");
                 v = (v << radixBits) | static_cast<uint64_t>(d);
+                t.xzMask = (t.xzMask << radixBits) | (xzDigit ? ((uint64_t{1} << radixBits) - 1) : 0);
                 usedBits += radixBits;
             }
         }
@@ -233,6 +272,7 @@ class Lexer {
                 diag_.warning(t.loc, "literal value does not fit in " + std::to_string(declWidth) +
                                          " bits and is truncated");
             v &= mask;
+            t.xzMask &= mask;
         }
         t.value = v;
         return t;
@@ -240,9 +280,17 @@ class Lexer {
 
     Token symbol(Token t) {
         t.kind = TokKind::Symbol;
-        static const char* three[] = {"===", "!==", "<<<", ">>>"};
-        static const char* two[] = {"<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
-                                    "~&", "~|", "~^", "^~", "**", "+:", "-:"};
+        static const char* four[] = {"<<<=", ">>>="};
+        static const char* three[] = {"===", "!==", "<<<", ">>>", "==?", "!=?", "<<=", ">>="};
+        static const char* two[] = {"<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "~&", "~|",
+                                    "~^", "^~", "**", "+:", "-:", "++", "--", "+=", "-=", "*=",
+                                    "/=", "%=", "&=", "|=", "^=", "::", "->", "'{"};
+        for (const char* s : four)
+            if (s_.substr(pos_, 4) == s) {
+                t.text = s;
+                for (int i = 0; i < 4; ++i) get();
+                return t;
+            }
         for (const char* s : three)
             if (s_.substr(pos_, 3) == s) {
                 t.text = s;
@@ -259,7 +307,7 @@ class Lexer {
                 return t;
             }
         char c = peek();
-        if (std::string_view("()[]{}.,;:#@=?+-*/%&|^~!<>").find(c) == std::string_view::npos)
+        if (std::string_view("()[]{}.,;:#@=?+-*/%&|^~!<>'$").find(c) == std::string_view::npos)
             fail(t.loc, std::string("unexpected character '") + c + "'");
         t.text = std::string(1, get());
         return t;
