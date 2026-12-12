@@ -110,9 +110,22 @@ bool dimHas(int msb, int lsb, int64_t idx) {
 }
 
 class S {
+    std::vector<std::weak_ptr<Scope>> allScopes_;
+
   public:
+    ~S() {
+        // a function entry keeps the scope chain it was declared in, which contains the scope that owns the
+        // entry: break these shared_ptr cycles
+        for (auto& w : allScopes_)
+            if (auto p = w.lock()) p->funcs.clear();
+    }
+    ScopeP newScope() {
+        auto p = std::make_shared<Scope>();
+        allScopes_.push_back(p);
+        return p;
+    }
     S(const Design& d, Diagnostics& diag) : design_(d), diag_(diag) {
-        unitScope_ = std::make_shared<Scope>();
+        unitScope_ = newScope();
         initUnit();
     }
 
@@ -132,7 +145,7 @@ class S {
         loops_.clear();
         frames_.clear();
         sigWidth_.clear();
-        auto ms = std::make_shared<Scope>();
+        auto ms = newScope();
         scopes_.clear();
         scopes_.push_back(unitScope_);
         scopes_.push_back(ms);
@@ -273,7 +286,7 @@ class S {
             pkgScopes_[name] = nullptr;
             return nullptr;
         }
-        auto ps = std::make_shared<Scope>();
+        auto ps = newScope();
         pkgScopes_[name] = ps;  // (self-reference guard)
         auto saved = scopes_;
         scopes_ = {unitScope_, ps};
@@ -1905,7 +1918,7 @@ class S {
             case StmtKind::Empty:
                 return;
             case StmtKind::Block: {
-                auto sc = std::make_shared<Scope>();
+                auto sc = newScope();
                 scopes_.push_back(sc);
                 std::vector<StmtPtr> body;
                 lowerSeq(s.body, 0, body);
@@ -2135,7 +2148,7 @@ class S {
     }
 
     void lowerFor(const Stmt& s, std::vector<StmtPtr>& out) {
-        auto sc = std::make_shared<Scope>();
+        auto sc = newScope();
         scopes_.push_back(sc);
         std::string var;
         CV cur;
@@ -2235,7 +2248,7 @@ class S {
             err(s.loc, "foreach has more loop variables than array dimensions");
             return;
         }
-        auto sc = std::make_shared<Scope>();
+        auto sc = newScope();
         scopes_.push_back(sc);
         std::vector<std::vector<int64_t>> ranges;
         for (size_t k = 0; k < s.vars.size(); ++k) {
@@ -2341,7 +2354,7 @@ class S {
         auto savedLoops = std::move(loops_);
         loops_.clear();
         scopes_ = fe.scopes;
-        auto frame = std::make_shared<Scope>();
+        auto frame = newScope();
         scopes_.push_back(frame);
         frames_.emplace_back();
         frames_.back().fn = &f;
@@ -2546,7 +2559,7 @@ class S {
     void lowerGenerate(const GenConstruct& g, const std::string& prefix) {
         switch (g.kind) {
             case GenConstruct::Kind::Block:
-                runBody(g.body, prefix + genLabel(g) + ".", std::make_shared<Scope>());
+                runBody(g.body, prefix + genLabel(g) + ".", newScope());
                 return;
             case GenConstruct::Kind::If: {
                 auto c = ce(*g.cond);
@@ -2555,7 +2568,7 @@ class S {
                     return;
                 }
                 const std::string lbl = genLabel(g);
-                runBody(c->v ? g.body : g.elseBody, prefix + lbl + ".", std::make_shared<Scope>());
+                runBody(c->v ? g.body : g.elseBody, prefix + lbl + ".", newScope());
                 return;
             }
             case GenConstruct::Kind::Case: {
@@ -2580,7 +2593,7 @@ class S {
                     }
                     if (pick && !pick->isDefault) break;
                 }
-                if (pick) runBody(pick->body, prefix + lbl + ".", std::make_shared<Scope>());
+                if (pick) runBody(pick->body, prefix + lbl + ".", newScope());
                 return;
             }
             case GenConstruct::Kind::For: {
@@ -2596,7 +2609,7 @@ class S {
                         err(g.loc, "generate loop does not terminate");
                         return;
                     }
-                    auto sc = std::make_shared<Scope>();
+                    auto sc = newScope();
                     Binding b;
                     b.k = Binding::K::Const;
                     b.cv = cur;
