@@ -1,0 +1,14 @@
+# name | url | top module | notes | extra coreflow flags.   Downloaded on demand into bench_cache/ (never committed).
+# Only designs with permissive licences; please check each upstream licence before redistributing anything.
+picorv32   | https://raw.githubusercontent.com/YosysHQ/picorv32/main/picorv32.v | picorv32 | RV32 core (ISC) | --ignore-initial --x-as-zero
+epfl_ctrl | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/ctrl.v | top | EPFL random/control
+epfl_int2float | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/int2float.v | top | EPFL
+epfl_dec | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/dec.v | dec | EPFL
+epfl_router | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/router.v | top | EPFL
+epfl_cavlc | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/cavlc.v | top | EPFL
+epfl_priority | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/priority.v | top | EPFL
+epfl_adder | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/adder.v | top | EPFL 128-bit adder
+epfl_bar | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/bar.v | top | EPFL barrel shifter
+epfl_max | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/max.v | top | EPFL
+epfl_sin | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/sin.v | top | EPFL
+epfl_i2c | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/i2c.v | i2c | EPFL
