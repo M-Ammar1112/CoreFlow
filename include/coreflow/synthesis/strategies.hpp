@@ -24,7 +24,8 @@ struct OptimizationOptions {
     size_t maxBddNodes = 100000;
     double bddTimeLimitSeconds = 10.0;
     unsigned maxQmInputs = 8;
-    double coneTimeBudgetSeconds = 60.0;  // total time for per-cone QM/BDD resynthesis (each try re-maps the design)
+    double coneTimeBudgetSeconds =
+        60.0;  // total time for per-cone QM/BDD resynthesis (each try re-maps the design)
     unsigned maxBddConeInputs = 12;  // hybrid: BDD resynthesis only for cones with at most this many inputs
     int maxIterations = 10;
     [[nodiscard]] bool passEnabled(const std::string& n) const {

@@ -260,7 +260,8 @@ class Engine {
         return n.compacted();
     }
 
-    /// Every cone attempt maps the whole design to price the change, so the total time spent on cones is capped.
+    /// Every cone attempt maps the whole design to price the change, so the total time spent on cones is
+    /// capped.
     struct ConeTimer {
         explicit ConeTimer(Engine& e) : e_(e), t0_(e.coneClock_.seconds()) {}
         ~ConeTimer() { e_.coneSpent_ += e_.coneClock_.seconds() - t0_; }
@@ -272,7 +273,8 @@ class Engine {
         if (!coneBudgetReported_) {
             coneBudgetReported_ = true;
             event(std::string("cone resynthesis (QM/BDD) stopped after ") + fixed(coneSpent_) +
-                  " s: time budget reached (" + what + "); raise optimization.cone_time_budget_seconds to continue");
+                  " s: time budget reached (" + what +
+                  "); raise optimization.cone_time_budget_seconds to continue");
         }
         return true;
     }
