@@ -336,7 +336,8 @@ struct Package : Items {
 struct Design {
     std::vector<Module> modules;
     std::vector<Package> packages;
-    Items unit;  // declarations outside any module/package ($unit)
+    Items unit;            // declarations outside any module/package ($unit)
+    bool xAsZero = false;  // x/z bits outside wildcard contexts are resolved to 0 (don't care)
     [[nodiscard]] const Module* find(const std::string& name) const;
     [[nodiscard]] const Package* findPackage(const std::string& name) const;
 };

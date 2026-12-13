@@ -18,8 +18,8 @@ struct BinInfo {
 
 class Parser {
   public:
-    Parser(std::vector<Token> toks, Diagnostics& diag, Design& design)
-        : t_(std::move(toks)), diag_(diag), design_(design) {}
+    Parser(std::vector<Token> toks, Diagnostics& diag, Design& design, bool ignoreInitial = false)
+        : t_(std::move(toks)), diag_(diag), design_(design), ignoreInitial_(ignoreInitial) {}
 
     void parseAll() {
         while (cur().kind != TokKind::End) {
@@ -517,7 +517,16 @@ class Parser {
             if (k == "assign") return parseAssign(it);
             if (k == "always" || k == "always_ff" || k == "always_comb" || k == "always_latch")
                 return parseAlways(it);
-            if (k == "initial") unsupported(t.loc, "'initial' blocks");
+            if (k == "initial") {
+                if (!ignoreInitial_)
+                    fail(t.loc,
+                         "unsupported construct: 'initial' blocks (power-up values are not synthesised; "
+                         "use a reset, or pass --ignore-initial to skip them with a warning)");
+                diag_.warning(t.loc, "'initial' block ignored: power-up values are not synthesised");
+                advance();
+                (void)parseStmt();
+                return;
+            }
             if (k == "final") unsupported(t.loc, "'final' blocks");
             if (k == "real" || k == "time" || k == "shortreal" || k == "string" || k == "event" ||
                 k == "chandle")
@@ -1489,8 +1498,15 @@ class Parser {
             advance();
             return parseCastTail(std::move(e));
         }
-        if (t.kind == TokKind::String)
-            fail(t.loc, "string literals are not supported in synthesizable expressions");
+        if (t.kind == TokKind::String) {  // "abc" is an 8-bit-per-character vector (at most 8 characters)
+            if (t.text.size() > 8) fail(t.loc, "string literals longer than 8 characters are not supported");
+            uint64_t v = 0;
+            for (unsigned char ch : t.text) v = (v << 8) | ch;
+            const int w = t.text.empty() ? 8 : static_cast<int>(t.text.size()) * 8;
+            ExprPtr e = mkNum(v, t.loc, w);
+            advance();
+            return e;
+        }
         if (t.kind == TokKind::Keyword &&
             (t.text == "signed" || t.text == "unsigned" || t.text == "int" || t.text == "integer" ||
              t.text == "byte" || t.text == "shortint" || t.text == "longint" || t.text == "logic" ||
@@ -1594,24 +1610,39 @@ class Parser {
     size_t pos_ = 0;
     Diagnostics& diag_;
     Design& design_;
+    bool ignoreInitial_ = false;
 };
 
 }  // namespace
 
-void parseSource(std::string_view source, const std::string& fileName, Diagnostics& diag, Design& design) {
+void parseSource(std::string_view source, const std::string& fileName, Diagnostics& diag, Design& design,
+                 const ParseOptions& opts) {
     uint32_t fid = diag.addFile(fileName);
     MacroTable macros;
-    std::string text = preprocess(source, fileName, diag, macros);
-    Parser p(lex(text, fid, diag), diag, design);
+    {  // like Yosys and commercial synthesis tools: `ifndef SYNTHESIS / `ifdef SYNTHESIS select synthesizable
+       // code
+        Macro m;
+        m.body = "1";
+        macros["SYNTHESIS"] = std::move(m);
+    }
+    for (const std::string& d : opts.defines) {
+        const auto eq = d.find('=');
+        Macro m;
+        m.body = eq == std::string::npos ? "1" : d.substr(eq + 1);
+        macros[d.substr(0, eq)] = std::move(m);
+    }
+    std::string text = preprocess(source, fileName, diag, macros, opts.includeDirs);
+    if (opts.xAsZero) design.xAsZero = true;
+    Parser p(lex(text, fid, diag), diag, design, opts.ignoreInitial);
     p.parseAll();
 }
 
-void parseFile(const std::string& path, Diagnostics& diag, Design& design) {
+void parseFile(const std::string& path, Diagnostics& diag, Design& design, const ParseOptions& opts) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw CoreFlowError("cannot open Verilog file '" + path + "'");
     std::stringstream ss;
     ss << in.rdbuf();
-    parseSource(ss.str(), path, diag, design);
+    parseSource(ss.str(), path, diag, design, opts);
 }
 
 }  // namespace coreflow::frontend

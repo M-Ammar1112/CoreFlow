@@ -58,6 +58,10 @@ struct VerifyRequest {
     std::string library = "generic";
     SimOptions sim;
     bool sat = false;
+    std::vector<std::string> defines;
+    std::vector<std::string> includeDirs;
+    bool ignoreInitial = false;
+    bool xAsZero = false;
 };
 VerificationSummary verifyFiles(const VerifyRequest& req, Logger& log);
 

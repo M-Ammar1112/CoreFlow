@@ -45,7 +45,13 @@ synth options:
   --sat                   additionally run the SAT miter check
   --no-graphs / --no-html skip graph / HTML output
   --no-latches            treat inferred latches as errors (default: map them to latch cells)
-verify options:  --top, --library, --mode auto|exhaustive|random, --vectors, --seed, --sat
+  -D NAME[=VALUE]         predefine a macro (repeatable; also --define)
+  -I <dir>                add an `include search directory (repeatable; also --include-dir)
+  -f <filelist>           read source files / -D / -I / +define+ / +incdir+ entries from a file
+                          (repeatable; relative paths are relative to the current directory)
+  --ignore-initial        skip `initial` blocks with a warning instead of rejecting them
+  --x-as-zero             resolve x/z "don't care" bits in expressions to 0 (with a warning)
+verify options:  --top, --library, --mode auto|exhaustive|random, --vectors, --seed, --sat, -D, -I, --ignore-initial, --x-as-zero
 benchmark options: --objective, --library, --output <dir>, --strategies a,b,..., --no-verify
 global options:  -v/--verbose, -q/--quiet
 
@@ -58,13 +64,15 @@ struct Args {
     std::vector<std::string> positional;
     std::map<std::string, std::string> options;
     std::set<std::string> flags;
+    std::vector<std::string> defines, includeDirs, filelists;
 };
 
 const std::set<std::string> kValueOptions = {"top",     "strategy", "objective", "library",
                                              "output",  "name",     "config",    "max-iterations",
                                              "vectors", "seed",     "mode",      "strategies"};
-const std::set<std::string> kFlagOptions = {"no-verify", "sat",  "no-graphs", "no-html",   "verbose",
-                                            "quiet",     "help", "version",   "no-latches"};
+const std::set<std::string> kFlagOptions = {"no-verify", "sat",  "no-graphs", "no-html",    "verbose",
+                                            "quiet",     "help", "version",   "no-latches", "ignore-initial",
+                                            "x-as-zero"};
 
 bool parseArgs(int argc, char** argv, int start, Args& a, std::string& err) {
     for (int i = start; i < argc; ++i) {
@@ -72,6 +80,30 @@ bool parseArgs(int argc, char** argv, int start, Args& a, std::string& err) {
         if (s == "-v") s = "--verbose";
         if (s == "-q") s = "--quiet";
         if (s == "-h") s = "--help";
+        // -D NAME[=VAL] / -DNAME[=VAL], -I dir / -Idir, -f file
+        if (s.size() >= 2 && s[0] == '-' && s[1] != '-' && (s[1] == 'D' || s[1] == 'I' || s[1] == 'f')) {
+            std::string val = s.substr(2);
+            if (val.empty()) {
+                if (i + 1 >= argc) {
+                    err = "option '" + s + "' needs a value";
+                    return false;
+                }
+                val = argv[++i];
+            }
+            (s[1] == 'D' ? a.defines : s[1] == 'I' ? a.includeDirs : a.filelists).push_back(val);
+            continue;
+        }
+        if (s == "--define" || s == "--include-dir" || s == "--filelist") {
+            if (i + 1 >= argc) {
+                err = "option '" + s + "' needs a value";
+                return false;
+            }
+            (s == "--define"        ? a.defines
+             : s == "--include-dir" ? a.includeDirs
+                                    : a.filelists)
+                .push_back(argv[++i]);
+            continue;
+        }
         if (s.rfind("--", 0) != 0) {
             a.positional.push_back(s);
             continue;
@@ -121,7 +153,61 @@ uint64_t toUint(const std::string& s, const char* what) {
     }
 }
 
+/// Reads a simulator-style file list: one source per line, `//` and `#` comments, `-D`, `-I`, `-f`,
+/// `+define+NAME=VAL+...` and `+incdir+dir+...` entries. Nested lists are allowed (depth-limited).
+void readFilelist(const std::string& path, Config& c, int depth = 0) {
+    if (depth > 8) throw CoreFlowError("file lists are nested too deeply: '" + path + "'");
+    std::ifstream in(path);
+    if (!in) throw CoreFlowError("cannot open file list '" + path + "'");
+    std::string line;
+    auto trim = [](std::string t) {
+        const auto b = t.find_first_not_of(" \t\r");
+        if (b == std::string::npos) return std::string();
+        return t.substr(b, t.find_last_not_of(" \t\r") - b + 1);
+    };
+    auto splitPlus = [](const std::string& t, size_t from) {
+        std::vector<std::string> out;
+        std::string cur;
+        for (size_t i = from; i < t.size(); ++i) {
+            if (t[i] == '+') {
+                if (!cur.empty()) out.push_back(cur);
+                cur.clear();
+            } else {
+                cur += t[i];
+            }
+        }
+        if (!cur.empty()) out.push_back(cur);
+        return out;
+    };
+    while (std::getline(in, line)) {
+        for (const char* cm : {"//", "#"})
+            if (auto p = line.find(cm); p != std::string::npos) line = line.substr(0, p);
+        line = trim(line);
+        if (line.empty()) continue;
+        if (line.rfind("+incdir+", 0) == 0) {
+            for (auto& d : splitPlus(line, 8)) c.design.includeDirs.push_back(d);
+        } else if (line.rfind("+define+", 0) == 0) {
+            for (auto& d : splitPlus(line, 8)) c.design.defines.push_back(d);
+        } else if (line.rfind("-D", 0) == 0) {
+            c.design.defines.push_back(trim(line.substr(2)));
+        } else if (line.rfind("-I", 0) == 0) {
+            c.design.includeDirs.push_back(trim(line.substr(2)));
+        } else if (line.rfind("-f", 0) == 0 || line.rfind("-F", 0) == 0) {
+            readFilelist(trim(line.substr(2)), c, depth + 1);
+        } else if (line[0] == '-' || line[0] == '+') {
+            throw CoreFlowError("unsupported entry '" + line + "' in file list '" + path + "'");
+        } else {
+            c.design.sources.push_back(line);
+        }
+    }
+}
+
 void applyCommon(const Args& a, Config& c) {
+    for (const auto& d : a.defines) c.design.defines.push_back(d);
+    for (const auto& d : a.includeDirs) c.design.includeDirs.push_back(d);
+    for (const auto& f : a.filelists) readFilelist(f, c);
+    if (a.flags.count("ignore-initial")) c.design.ignoreInitial = true;
+    if (a.flags.count("x-as-zero")) c.design.xAsZero = true;
     auto opt = [&](const char* k) -> const std::string* {
         auto it = a.options.find(k);
         return it == a.options.end() ? nullptr : &it->second;
@@ -192,6 +278,10 @@ int cmdVerify(const Args& a, Logger& log) {
         req.sim.randomVectors = toUint(it->second, "vectors");
     if (auto it = a.options.find("seed"); it != a.options.end()) req.sim.seed = toUint(it->second, "seed");
     req.sat = a.flags.count("sat") > 0;
+    req.defines = a.defines;
+    req.includeDirs = a.includeDirs;
+    req.ignoreInitial = a.flags.count("ignore-initial") > 0;
+    req.xAsZero = a.flags.count("x-as-zero") > 0;
     VerificationSummary v = verifyFiles(req, log);
     std::cout << "RTL interpreter vs netlist : " << toString(v.rtlSimulation.status) << " ["
               << v.rtlSimulation.method << "] " << v.rtlSimulation.detail << "\n";

@@ -86,7 +86,28 @@ Config Config::fromJson(const Json& j) {
     r.unknownKeys(j, "",
                   {"design", "synthesis", "optimization", "technology", "verification", "output", "logging"});
     if (const Json* d = r.section(j, "design")) {
-        r.unknownKeys(*d, "design", {"name", "top", "sources"});
+        r.unknownKeys(*d, "design",
+                      {"name", "top", "sources", "defines", "include_dirs", "ignore_initial", "x_as_zero"});
+        r.boolean(*d, "design", "x_as_zero", c.design.xAsZero);
+        r.boolean(*d, "design", "ignore_initial", c.design.ignoreInitial);
+        auto strList = [&](const char* key, std::vector<std::string>& out) {
+            const Json* v = d->find(key);
+            if (!v || v->isNull()) return;
+            if (v->isString()) {
+                out.push_back(v->asString());
+            } else if (!v->isArray()) {
+                r.errors.push_back(std::string("'design.") + key + "' must be a list of strings");
+            } else {
+                for (const Json& e : v->items()) {
+                    if (e.isString())
+                        out.push_back(e.asString());
+                    else
+                        r.errors.push_back(std::string("'design.") + key + "' entries must be strings");
+                }
+            }
+        };
+        strList("defines", c.design.defines);
+        strList("include_dirs", c.design.includeDirs);
         r.str(*d, "design", "name", c.design.name);
         r.str(*d, "design", "top", c.design.top);
         if (const Json* s = d->find("sources"); s && !s->isNull()) {
@@ -120,7 +141,7 @@ Config Config::fromJson(const Json& j) {
     }
     if (const Json* o = r.section(j, "optimization")) {
         std::set<std::string> allowed(kPassKeys.begin(), kPassKeys.end());
-        for (const char* k : {"bdd", "aig", "max_bdd_nodes", "max_qm_inputs", "bdd_time_limit_seconds",
+        for (const char* k : {"bdd", "aig", "max_bdd_nodes", "max_qm_inputs", "bdd_time_limit_seconds", "cone_time_budget_seconds",
                               "max_bdd_cone_inputs"})
             allowed.insert(k);
         r.unknownKeys(*o, "optimization", allowed);
@@ -135,6 +156,7 @@ Config Config::fromJson(const Json& j) {
         r.integer(*o, "optimization", "max_qm_inputs", c.optimization.maxQmInputs, 1);
         r.integer(*o, "optimization", "max_bdd_cone_inputs", c.optimization.maxBddConeInputs, 1);
         r.number(*o, "optimization", "bdd_time_limit_seconds", c.optimization.bddTimeLimitSeconds);
+        r.number(*o, "optimization", "cone_time_budget_seconds", c.optimization.coneTimeBudgetSeconds);
     }
     if (const Json* t = r.section(j, "technology")) {
         r.unknownKeys(*t, "technology", {"library"});
@@ -211,6 +233,18 @@ Json Config::toJson() const {
     Json srcs = Json::array();
     for (const auto& s : design.sources) srcs.push(s);
     d["sources"] = std::move(srcs);
+    if (!design.defines.empty()) {
+        Json defs = Json::array();
+        for (const auto& s : design.defines) defs.push(s);
+        d["defines"] = std::move(defs);
+    }
+    if (!design.includeDirs.empty()) {
+        Json dirs = Json::array();
+        for (const auto& s : design.includeDirs) dirs.push(s);
+        d["include_dirs"] = std::move(dirs);
+    }
+    if (design.ignoreInitial) d["ignore_initial"] = true;
+    if (design.xAsZero) d["x_as_zero"] = true;
     j["design"] = std::move(d);
     Json s = Json::object();
     s["strategy"] = toString(synthesis.strategy);
@@ -226,6 +260,7 @@ Json Config::toJson() const {
     o["max_qm_inputs"] = optimization.maxQmInputs;
     o["max_bdd_cone_inputs"] = optimization.maxBddConeInputs;
     o["bdd_time_limit_seconds"] = optimization.bddTimeLimitSeconds;
+    o["cone_time_budget_seconds"] = optimization.coneTimeBudgetSeconds;
     j["optimization"] = std::move(o);
     Json t = Json::object();
     t["library"] = technology.library;

@@ -12,6 +12,10 @@ struct Config {
         std::string name;  // defaults to the top module name
         std::string top;   // empty = auto-detect
         std::vector<std::string> sources;
+        std::vector<std::string> defines;      // "NAME" or "NAME=VALUE"
+        std::vector<std::string> includeDirs;  // `include search path
+        bool ignoreInitial = false;            // skip initial blocks with a warning
+        bool xAsZero = false;                  // resolve x/z (don't care) bits to 0 with a warning
     } design;
     struct Synthesis {
         Strategy strategy = Strategy::Hybrid;

@@ -1084,6 +1084,13 @@ class S {
     ExprPtr rx(const Expr& e) {
         switch (e.kind) {
             case ExprKind::Number: {
+                if (e.xzMask && !wildOk_ && design_.xAsZero) {
+                    diag_.warning(e.loc, "x/z bits resolved to 0 (--x-as-zero)");
+                    ExprPtr z = clone(e);
+                    z->value &= ~e.xzMask;
+                    z->xzMask = 0;
+                    return z;
+                }
                 if (e.xzMask && !wildOk_)
                     err(e.loc,
                         "X/Z/? values in literals are not supported (CoreFlow synthesises 2-state logic); "
