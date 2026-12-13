@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.2.0 in development)
+## 0.2.0 - 2026-12-14 (alpha)
 
 * Benchmarks: results of `scripts/bench_public.sh` on picorv32, the EPFL suite and small open-source blocks are in
   docs/BENCHMARKS.md, including the known quality gap on sequential designs.

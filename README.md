@@ -13,7 +13,7 @@ Supported language features include `logic`/`int`/`signed` types, `always_ff`/`a
 `casez`/`inside`, gate primitives and a macro preprocessor. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md)
 for the exact list; anything outside it is rejected with a located error, never silently ignored.
 
-> **Status: v0.1.0, alpha.** CoreFlow is a small, readable logic synthesis tool for learning, research and quick
+> **Status: v0.2.0, alpha.** CoreFlow is a small, readable logic synthesis tool for learning, research and quick
 > experiments with custom gate libraries. It is **not** a replacement for Yosys + ABC or a complete flow like
 > OpenLane, and its optimisation and mapping quality is well behind ABC. See [How it compares](#how-it-compares).
 
