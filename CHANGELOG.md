@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (0.2.0 in development)
+
+* `scripts/bench_public.sh`: runs CoreFlow (and Yosys+ABC when installed) on public designs (picorv32 and the EPFL
+  suite are downloaded on demand, never committed) and writes a Markdown table; list in `benchmarks/public_designs.txt`.
+* CLI/config: `-D`, `-I`, `-f filelist`, `--ignore-initial`, `--x-as-zero`; `SYNTHESIS` is predefined.
+* Fixed: netlists with escaped identifiers (`\count[0] `) were written unescaped and could not be re-read.
+* New: string literals as vectors; dead-branch pruning for constant conditions; removal of registers that cannot
+  influence any output; time budget for per-cone QM/BDD resynthesis (`optimization.cone_time_budget_seconds`).
+* Fixed: an RTL-interpreter limit (signals wider than 64 bits) was reported as `NOT_EQUIVALENT` for the re-parse check;
+  it is now `INCONCLUSIVE` with the reason.
+
 ## 0.1.0 - 2026-12-13 (alpha)
 
 ### SystemVerilog (IEEE 1800-2017 synthesizable subset)

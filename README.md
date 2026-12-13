@@ -77,11 +77,15 @@ headers and a CMake package.
 ```
 coreflow synth examples/full_adder.v --strategy hybrid --objective area --library generic
 coreflow synth examples/systemverilog/mac_pipe.sv      # SystemVerilog works the same way
+coreflow synth -f files.f -DWIDTH=16 -I rtl/include --top soc   # file lists, defines, include dirs
 coreflow synth --config configs/full_adder.yaml
 coreflow verify examples/full_adder.v runs/full_adder/results/full_adder.netlist.v
 coreflow visualize runs/full_adder/results/full_adder.netlist.json
 coreflow benchmark examples/
 ```
+
+Source options: `-D NAME[=VALUE]`, `-I dir`, `-f filelist`, `--ignore-initial` (skip `initial` blocks with a warning),
+`--x-as-zero` (resolve `x` don't-care bits to 0). `SYNTHESIS` is predefined. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md).
 
 Strategies: `basic`, `bdd`, `aig`, `qm`, `hybrid`. Objectives: `area`, `delay`, `balanced`. Libraries:
 `generic`, `nand`, `nor` or your own JSON file (see `libraries/`). Exit codes: 0 success, 1 usage or

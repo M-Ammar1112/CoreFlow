@@ -55,6 +55,9 @@ Optionally put it on your PATH: `export PATH="$PWD/bin:$PATH"` (or copy `bin/cor
 | `--vectors <n>`, `--seed <n>` | random simulation vectors (1000) and seed (42) |
 | `--sat` | additionally run the SAT miter check |
 | `--no-graphs`, `--no-html` | skip graph / HTML output |
+| `-D NAME[=VALUE]`, `-I <dir>`, `-f <filelist>` | predefine a macro, add an include directory, read sources/options from a file list (repeatable) |
+| `--ignore-initial` | skip `initial` blocks with a warning instead of rejecting them |
+| `--x-as-zero` | resolve `x`/`z` don't-care bits in expressions to 0 (with a warning) |
 | `-v`, `-q` | verbose / quiet |
 
 Strategies in one line each: `basic` = rule-based Boolean passes; `bdd` = ROBDD resynthesis with variable

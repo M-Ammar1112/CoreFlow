@@ -26,6 +26,23 @@ elaborator lowers to gates and that the independent RTL interpreter executes for
 **Preprocessor**: `` `define `` (with arguments), `` `undef ``, `` `ifdef `` / `` `ifndef `` / `` `elsif `` / `` `else `` /
 `` `endif ``, `` `include `` (searched relative to the including file), `` `timescale `` / `` `default_nettype `` (ignored).
 
+**Source options and real-world idioms**
+
+* Command line: `-D NAME[=VALUE]`, `-I dir`, `-f filelist` (also `design.defines`, `design.include_dirs` in the YAML
+  config). A file list has one source per line, `//` and `#` comments, `-D`, `-I`, nested `-f`, `+define+A=1+B` and
+  `+incdir+dir` entries; relative paths are relative to the current directory.
+* `SYNTHESIS` is predefined (like Yosys and commercial tools), so `` `ifndef SYNTHESIS `` simulation-only code is skipped.
+* Escaped identifiers (`\count[0] `) are accepted, and written back escaped in the netlist.
+* String literals are 8-bit-per-character vectors (up to 8 characters), as in standard Verilog.
+* `--ignore-initial`: `initial` blocks are skipped with a warning (power-up values are not synthesised). Without
+  the option they are rejected, so the behaviour is never silently changed.
+* `--x-as-zero`: `x`/`z` ("don't care") bits in ordinary expressions are resolved to 0 with a warning, in the
+  synthesised netlist and in the RTL reference interpreter alike. Without the option they are rejected.
+* Registers whose value can never reach an output (directly or through other registers) are removed, and the
+  log says how many.
+* Constant conditions (parameter switches) prune the dead branch of `if`, `?:`, `&&`, `||`, so code that is only
+  reachable for another parameter value is not elaborated.
+
 **Declarations and types**
 
 * ANSI and non-ANSI module headers; `input`, `output`, `wire`, `reg`, `logic`, `bit`, `byte`, `shortint`, `int`,
@@ -78,12 +95,12 @@ operands; comparison operands use the larger operand width; signedness is propag
 
 | Construct | Reason |
 |---|---|
-| `initial`, `final`, delays (`#5`), `wait`, event controls inside a process, `fork` | not synthesizable |
+| `initial` (unless `--ignore-initial`), `final`, delays (`#5`), `wait`, event controls inside a process, `fork` | not synthesizable |
 | `interface` / `modport`, `class`, `program`, `checker`, DPI, randomisation, `string`, `real`, `event`, dynamic / associative arrays, queues | not hardware, or not supported |
 | unpacked `struct` / `union`, `parameter type`, arrays of module instances, hierarchical references (`top.a.b`) | not implemented |
 | `while` / `do-while` / `forever` loops, recursion | no static bound |
 | `inout`, tri-state (`z`), `wand`/`wor`, `supply0/1` | 2-state logic only |
-| `x`, `z`, `?` literals outside wildcard contexts | CoreFlow is 2-state |
+| `x`, `z`, `?` literals outside wildcard contexts (unless `--x-as-zero`) | CoreFlow is 2-state |
 | `**` with a non-constant exponent (other than base 2) | not implemented |
 | more than one clock, derived/gated clocks or resets (clock/reset must be a top-level input, optionally inverted) | single clock domain only |
 | non-constant reset values, more than one asynchronous reset | |
