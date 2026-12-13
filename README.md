@@ -13,8 +13,28 @@ Supported language features include `logic`/`int`/`signed` types, `always_ff`/`a
 `casez`/`inside`, gate primitives and a macro preprocessor. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md)
 for the exact list; anything outside it is rejected with a located error, never silently ignored.
 
+> **Status: v0.1.0, alpha.** CoreFlow is a small, readable logic synthesis tool for learning, research and quick
+> experiments with custom gate libraries. It is **not** a replacement for Yosys + ABC or a complete flow like
+> OpenLane, and its optimisation and mapping quality is well behind ABC. See [How it compares](#how-it-compares).
+
 > Library area/delay numbers are **illustrative estimates** (NAND2 = 1.0), not silicon data.
 > Random simulation is reported as `SIMULATION_PASSED` and is never presented as a proof.
+
+## How it compares
+
+| | CoreFlow | Yosys + ABC | OpenLane / OpenROAD |
+|---|---|---|---|
+| Scope | RTL to mapped netlist, with built-in verification | RTL to netlist, large pass ecosystem | full RTL to GDSII flow |
+| Language | synthesizable SystemVerilog subset, one clock | most Verilog/SV (more with plugins) | via Yosys |
+| Mapping | 3-input cuts, generic JSON libraries | mature, timing-driven, Liberty | real PDKs |
+| Placement, routing, timing sign-off | no | no | yes |
+
+Where CoreFlow is different: verification is part of every run (an independent RTL interpreter, BDD proofs,
+exhaustive simulation, honest `SIMULATION_PASSED` vs `PROVEN_EQUIVALENT` statuses); the whole pipeline (parser,
+BDD, AIG, Quine-McCluskey, mapper) is a few readable C++20 files with no external tools; a gate library is a tiny
+JSON file; and it ships as one static binary. Use Yosys/OpenLane for real chips; use CoreFlow to learn, teach,
+prototype algorithms, or map small blocks onto a custom gate set. It has only been tested on its own examples
+so far: please report designs it rejects or mis-handles.
 
 ## Build
 
