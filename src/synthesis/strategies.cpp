@@ -260,10 +260,32 @@ class Engine {
         return n.compacted();
     }
 
+    /// Every cone attempt maps the whole design to price the change, so the total time spent on cones is capped.
+    struct ConeTimer {
+        explicit ConeTimer(Engine& e) : e_(e), t0_(e.coneClock_.seconds()) {}
+        ~ConeTimer() { e_.coneSpent_ += e_.coneClock_.seconds() - t0_; }
+        Engine& e_;
+        double t0_;
+    };
+    bool coneBudgetExhausted(const char* what) {
+        if (coneSpent_ <= opts_.coneTimeBudgetSeconds) return false;
+        if (!coneBudgetReported_) {
+            coneBudgetReported_ = true;
+            event(std::string("cone resynthesis (QM/BDD) stopped after ") + fixed(coneSpent_) +
+                  " s: time budget reached (" + what + "); raise optimization.cone_time_budget_seconds to continue");
+        }
+        return true;
+    }
+    Stopwatch coneClock_;
+    double coneSpent_ = 0;
+    bool coneBudgetReported_ = false;
+
     bool qmCones(Network& net, Cost& cur) {
         st_.qm.executed = true;
         bool any = false;
         for (size_t oi = 0; oi < net.outputs().size(); ++oi) {
+            if (coneBudgetExhausted("QM")) break;
+            ConeTimer coneTimer(*this);
             NodeId drv = net.driverOf(net.outputs()[oi]);
             if (!isGate(net.type(drv))) continue;
             auto support = net.supportOf(drv);
@@ -319,6 +341,8 @@ class Engine {
         bool any = false;
         BddLimits lim{std::min<size_t>(opts_.maxBddNodes, 50000), std::min(opts_.bddTimeLimitSeconds, 2.0)};
         for (size_t oi = 0; oi < net.outputs().size(); ++oi) {
+            if (coneBudgetExhausted("BDD")) break;
+            ConeTimer coneTimer(*this);
             NodeId drv = net.driverOf(net.outputs()[oi]);
             if (!isGate(net.type(drv))) continue;
             auto support = net.supportOf(drv);

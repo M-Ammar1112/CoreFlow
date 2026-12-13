@@ -119,13 +119,18 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
         {
             ScopedStage st(r.times, "parse");
             if (config.design.sources.empty()) throw CoreFlowError("no Verilog sources given");
+            frontend::ParseOptions popts;
+            popts.defines = config.design.defines;
+            popts.includeDirs = config.design.includeDirs;
+            popts.ignoreInitial = config.design.ignoreInitial;
+            popts.xAsZero = config.design.xAsZero;
             for (const auto& src : config.design.sources) {
                 log.info("parsing " + src);
                 {
                     std::string text = readFile(src);
                     r.sourceLines += static_cast<size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
                 }
-                frontend::parseFile(src, diag, *r.design);
+                frontend::parseFile(src, diag, *r.design, popts);
             }
             log.info("parsed " + std::to_string(r.sourceLines) +
                      " source lines: " + std::to_string(r.design->modules.size()) + " module(s), " +
@@ -142,6 +147,9 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
             eo.allowLatches = config.synthesis.allowLatches;
             frontend::ElabResult er = frontend::elaborate(*r.design, r.topName, diag, eo);
             lowered = std::move(er.network);
+            if (er.removedRegisters)
+                log.info("removed " + std::to_string(er.removedRegisters) +
+                         " state bit(s) that cannot influence any output");
         }
     } catch (const FrontendError&) {
         throw FrontendError(std::string(trim(diag.formatAll())));
@@ -223,8 +231,17 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
             if (r.lowered.isSequential()) {  // register names differ after re-parsing: compare behaviour over
                                              // cycles
                 frontend::elaborate(nd, r.topName, d2);  // must elaborate cleanly
-                RtlEvaluator a(*r.design, r.topName), b(nd, r.topName);
-                v.reparse = cosimulateRtl(a, b, simOptions(config.verification));
+                try {
+                    RtlEvaluator a(*r.design, r.topName), b(nd, r.topName);
+                    v.reparse = cosimulateRtl(a, b, simOptions(config.verification));
+                } catch (const CoreFlowError& e) {  // interpreter limits (e.g. signals wider than 64 bits)
+                    v.reparse.status = EquivStatus::Inconclusive;
+                    v.reparse.method = "reparse";
+                    v.reparse.detail = std::string(
+                                           "netlist.v was re-parsed and elaborated cleanly, but the cycle "
+                                           "co-simulation against the RTL was not possible: ") +
+                                       e.what();
+                }
             } else {
                 Network reparsed = frontend::elaborate(nd, r.topName, d2).network;
                 v.reparse = checkEquivalenceBdd(r.lowered, reparsed, BddLimits{500000, 20.0});
@@ -256,7 +273,12 @@ VerificationSummary verifyFiles(const VerifyRequest& req, Logger& log) {
     Network lowered, implNet;
     auto library = std::make_shared<const Library>(Library::load(req.library));
     try {
-        for (const auto& s : req.rtlSources) frontend::parseFile(s, diag, rtl);
+        frontend::ParseOptions popts;
+        popts.defines = req.defines;
+        popts.includeDirs = req.includeDirs;
+        popts.ignoreInitial = req.ignoreInitial;
+        popts.xAsZero = req.xAsZero;
+        for (const auto& s : req.rtlSources) frontend::parseFile(s, diag, rtl, popts);
         if (top.empty()) top = frontend::findTopModule(rtl, diag);
         lowered = frontend::elaborate(rtl, top, diag).network;
         frontend::parseFile(req.netlistPath, diag, impl);
