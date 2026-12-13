@@ -2,6 +2,10 @@
 
 ## Unreleased (0.2.0 in development)
 
+* Benchmarks: results of `scripts/bench_public.sh` on picorv32, the EPFL suite and small open-source blocks are in
+  docs/BENCHMARKS.md, including the known quality gap on sequential designs.
+* Not in 0.2.0 (still rejected with a located error): `parameter type`, arrays of module instances, `while` loops,
+  hierarchical references, top-level `inout`.
 * New: BLIF and AIGER (`aag`/`aig`) input to `synth`, BLIF/AIGER output and Yosys-compatible JSON netlists (`--emit`,
   `output.emit`; default `blif,yosys`). Registers with asynchronous reset/set are refused by BLIF/AIGER (warning, no file).
   Cross-checked by Yosys in CTest (`yosys.*`). See docs/FORMATS.md.

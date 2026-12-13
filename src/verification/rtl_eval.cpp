@@ -522,9 +522,13 @@ struct RtlEvaluator::Impl {
                 if (it != st->in->end()) s.value = it->second & maskOf(s.width);
             }
         size_t drivers = m.assigns.size() + m.always.size() + m.instances.size() + m.decls.size();
+        std::vector<uint64_t> before;
         for (size_t pass = 0; pass < drivers + 3; ++pass) {
-            std::map<std::string, uint64_t> before;
-            for (auto& [n, s] : sc.sigs) before[n] = s.value;
+            before.resize(sc.sigs.size());
+            {
+                size_t k = 0;
+                for (auto& [n, s] : sc.sigs) before[k++] = s.value;
+            }
             for (const Decl& d : m.decls)
                 if (d.init) {
                     Expr target;
@@ -538,7 +542,10 @@ struct RtlEvaluator::Impl {
                 if (!ab.hasEdge) exec(sc, *ab.body);  // edge-triggered blocks act only at a clock tick
             for (const auto& inst : m.instances) runInstance(sc, inst, depth, st, prefix);
             bool changed = false;
-            for (auto& [n, s] : sc.sigs) changed |= before[n] != s.value;
+            {
+                size_t k = 0;
+                for (auto& [n, s] : sc.sigs) changed |= before[k++] != s.value;
+            }
             if (!changed) break;
         }
         if (st) {
