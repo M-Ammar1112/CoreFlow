@@ -15,6 +15,7 @@ struct ElabOptions {
 struct ElabResult {
     Network network;
     std::string top;
+    size_t removedRegisters = 0;  // state bits that cannot influence any output (removed)
 };
 
 /// Name of the single module that is not instantiated by any other module.

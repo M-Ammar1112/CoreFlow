@@ -87,6 +87,7 @@ class Elaborator {
         r.network = bypassBuffers(net_);
         r.network.setModuleName(top->name);
         r.network.ports() = ports_;
+        r.network = pruneDeadRegisters(r.network, &r.removedRegisters);
         return r;
     }
 
@@ -641,6 +642,9 @@ class Elaborator {
             case ExprKind::Ternary: {
                 Bits cond = eval(c, *e.ops[0], static_cast<size_t>(selfWidth(c, *e.ops[0])));
                 NodeId sel = reduceOr(cond);
+                if (net_.type(sel) ==
+                    NodeType::Constant)  // statically decided: the other branch is dead code
+                    return evalS(c, *e.ops[net_.node(sel).constValue ? 1 : 2], W, sgn);
                 Bits t = evalS(c, *e.ops[1], W, sgn), f = evalS(c, *e.ops[2], W, sgn);
                 return muxBits(sel, f, t);
             }
@@ -818,6 +822,11 @@ class Elaborator {
             case BinaryOp::LogicAnd:
             case BinaryOp::LogicOr: {
                 NodeId a = reduceOr(eval(c, l, static_cast<size_t>(selfWidth(c, l))));
+                const bool isAnd = e.bop == BinaryOp::LogicAnd;
+                // short-circuit on a constant left operand: the other side is dead code (e.g. a parameter
+                // switch), so it must not count as "read"
+                if (net_.type(a) == NodeType::Constant && net_.node(a).constValue != isAnd)
+                    return resizeTo(Bits{a}, W);
                 NodeId bb = reduceOr(eval(c, r, static_cast<size_t>(selfWidth(c, r))));
                 return resizeTo(Bits{e.bop == BinaryOp::LogicAnd ? b_.mkAnd(a, bb) : b_.mkOr(a, bb)}, W);
             }

@@ -463,4 +463,113 @@ std::vector<bool> Network::evaluate(const std::vector<bool>& inputValues) const 
     return out;
 }
 
+Network pruneDeadRegisters(const Network& n, size_t* removed) {
+    if (removed) *removed = 0;
+    if (n.registers().empty()) return n;
+    const auto pseudoOut = n.pseudoOutputMask();
+    std::vector<uint8_t> seen(n.size(), 0);
+    auto addCone = [&](NodeId root) {
+        std::vector<NodeId> stack{root};
+        while (!stack.empty()) {
+            NodeId id = stack.back();
+            stack.pop_back();
+            if (seen[id]) continue;
+            seen[id] = 1;
+            for (NodeId f : n.fanin(id)) stack.push_back(f);
+        }
+    };
+    for (size_t o = 0; o < n.outputs().size(); ++o)
+        if (!pseudoOut[o]) addCone(n.outputs()[o]);
+    auto outputsOf = [](const Register& r) {
+        std::vector<size_t> v{static_cast<size_t>(r.dOut)};
+        for (const SigRef* s : {&r.clk, &r.rst})
+            if (s->valid() && s->viaOutput) v.push_back(static_cast<size_t>(s->idx));
+        return v;
+    };
+    // a register is live when its Q reaches a real output or the inputs of another live register
+    std::vector<uint8_t> live(n.registers().size(), 0);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < live.size(); ++i) {
+            const Register& r = n.registers()[i];
+            if (live[i] || !seen[n.inputs()[static_cast<size_t>(r.qIn)]]) continue;
+            live[i] = 1;
+            changed = true;
+            for (size_t o : outputsOf(r)) addCone(n.outputs()[o]);
+        }
+    }
+    size_t dead = 0;
+    for (uint8_t l : live) dead += l ? 0 : 1;
+    if (removed) *removed = dead;
+    if (dead == 0) return n;
+
+    std::vector<uint8_t> keepIn(n.inputs().size(), 1), keepOut(n.outputs().size(), 1);
+    for (size_t i = 0; i < live.size(); ++i)
+        if (!live[i]) {
+            keepIn[static_cast<size_t>(n.registers()[i].qIn)] = 0;
+            keepOut[static_cast<size_t>(n.registers()[i].dOut)] = 0;
+        }
+    std::vector<uint8_t> derivedUsed(n.outputs().size(), 0);
+    for (size_t i = 0; i < live.size(); ++i)
+        if (live[i])
+            for (size_t o : outputsOf(n.registers()[i])) derivedUsed[o] = 1;
+    for (size_t o = 0; o < n.outputs().size(); ++o)
+        if (pseudoOut[o] && !derivedUsed[o]) keepOut[o] = 0;
+
+    Network out;
+    out.setModuleName(n.moduleName());
+    out.ports() = n.ports();
+    std::vector<NodeId> map(n.size(), kInvalidNode);
+    std::vector<int> inMap(n.inputs().size(), -1), outMap(n.outputs().size(), -1);
+    int ni = 0;
+    for (size_t i = 0; i < n.inputs().size(); ++i)
+        if (keepIn[i]) {
+            const NodeId in = n.inputs()[i];
+            map[in] = out.addInput(std::string(n.name(in)), n.node(in).loc);
+            inMap[i] = ni++;
+        }
+    std::vector<uint8_t> needed(n.size(), 0);
+    std::vector<NodeId> stack;
+    for (size_t o = 0; o < n.outputs().size(); ++o)
+        if (keepOut[o]) stack.push_back(n.driverOf(n.outputs()[o]));
+    while (!stack.empty()) {
+        NodeId id = stack.back();
+        stack.pop_back();
+        if (needed[id]) continue;
+        needed[id] = 1;
+        for (NodeId f : n.fanin(id)) stack.push_back(f);
+    }
+    for (NodeId id : n.topologicalOrder()) {
+        const Node& nd = n.node(id);
+        if (!needed[id] || nd.type == NodeType::Input || nd.type == NodeType::Output) continue;
+        if (nd.type == NodeType::Constant) {
+            map[id] = out.addConst(nd.constValue);
+            continue;
+        }
+        NodeId f[3];
+        for (unsigned k = 0; k < nd.nfanin; ++k) f[k] = map[nd.fanin[k]];
+        map[id] = out.addGate(nd.type, std::span<const NodeId>(f, nd.nfanin), nd.loc);
+        if (nd.nameIdx) out.setName(map[id], std::string(n.name(id)));
+    }
+    int no = 0;
+    for (size_t o = 0; o < n.outputs().size(); ++o)
+        if (keepOut[o]) {
+            const NodeId old = n.outputs()[o];
+            out.addOutput(std::string(n.name(old)), map[n.driverOf(old)], n.node(old).loc);
+            outMap[o] = no++;
+        }
+    for (size_t i = 0; i < live.size(); ++i) {
+        if (!live[i]) continue;
+        Register r = n.registers()[i];
+        r.qIn = inMap[static_cast<size_t>(r.qIn)];
+        r.dOut = outMap[static_cast<size_t>(r.dOut)];
+        for (SigRef* s : {&r.clk, &r.rst})
+            if (s->valid())
+                s->idx =
+                    s->viaOutput ? outMap[static_cast<size_t>(s->idx)] : inMap[static_cast<size_t>(s->idx)];
+        out.registers().push_back(r);
+    }
+    return out;
+}
+
 }  // namespace coreflow

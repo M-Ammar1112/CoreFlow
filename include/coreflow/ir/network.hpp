@@ -68,6 +68,11 @@ struct Register {
     bool negEdge = false;   // source clock polarity (informational; already folded into `clk`)
 };
 
+class Network;
+/// Returns a copy without the state elements whose value can never reach a real output (directly or through
+/// other live registers), and without their Q/D/derived-clock/reset ports. `removed` receives the count.
+Network pruneDeadRegisters(const Network& n, size_t* removed = nullptr);
+
 class Network {
   public:
     Network();
