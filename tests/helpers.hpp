@@ -20,6 +20,15 @@ inline Network lower(const std::string& src, const std::string& top = "") {
     return frontend::elaborate(des, t, d).network;
 }
 
+inline Network lowerWith(const std::string& src, const frontend::ParseOptions& opts,
+                         const std::string& top = "") {
+    Diagnostics d;
+    ast::Design des;
+    frontend::parseSource(src, "test.v", d, des, opts);
+    std::string t = top.empty() ? frontend::findTopModule(des, d) : top;
+    return frontend::elaborate(des, t, d).network;
+}
+
 /// Evaluates a lowered network by port name (vectors as integers, LSB = bit 0).
 inline std::map<std::string, uint64_t> evalPorts(const Network& n,
                                                  const std::map<std::string, uint64_t>& in) {
