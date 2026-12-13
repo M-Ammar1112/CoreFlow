@@ -135,6 +135,7 @@ Json MappedNetlist::toJson() const {
     Json j = Json::object();
     j["module"] = moduleName;
     j["library"] = library->name;
+    if (!library->source.empty()) j["library_source"] = library->source;
     j["note"] = "area/delay values are illustrative estimates";
     Json jp = Json::array();
     for (const auto& p : ports) {

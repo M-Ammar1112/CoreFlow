@@ -58,8 +58,17 @@ struct SeqCell {
     double area = 0;
     double delay = 0;  // clock (or enable) to Q propagation delay
     double setup = 0;  // data setup requirement at D
-    [[nodiscard]] const char* clkPin() const { return kind == SeqKind::Latch ? "EN" : "CLK"; }
-    [[nodiscard]] const char* rstPin() const { return kind == SeqKind::DffSet ? "SN" : "RN"; }
+    // Pin names; empty = the default of the built-in libraries (D, CLK/EN, RN/SN, Q). Liberty files name them
+    // freely.
+    std::string dName, qName, clkName, rstName;
+    [[nodiscard]] std::string dPin() const { return dName.empty() ? "D" : dName; }
+    [[nodiscard]] std::string qPin() const { return qName.empty() ? "Q" : qName; }
+    [[nodiscard]] std::string clkPin() const {
+        return !clkName.empty() ? clkName : kind == SeqKind::Latch ? "EN" : "CLK";
+    }
+    [[nodiscard]] std::string rstPin() const {
+        return !rstName.empty() ? rstName : kind == SeqKind::DffSet ? "SN" : "RN";
+    }
 };
 
 class Library {
@@ -68,11 +77,14 @@ class Library {
     std::string description;
     std::string disclaimer;
     std::vector<Cell> cells;
-    std::vector<SeqCell> seqCells;  // optional: needed only for designs with registers
+    std::vector<SeqCell> seqCells;   // optional: needed only for designs with registers
+    std::string source;              // built-in name or file path this library was loaded from
+    std::vector<std::string> notes;  // e.g. cells skipped while reading a Liberty file
 
     static Library fromJson(const Json& j);
-    /// `nameOrPath`: a built-in name (generic, nand, nor) or a path to a JSON library file.
-    static Library load(const std::string& nameOrPath);
+    /// `nameOrPath`: a built-in name (generic, nand, nor), a path to a JSON library or to a Liberty `.lib`
+    /// file. `dontUse`: glob patterns (`*`, `?`) of Liberty cell names to ignore.
+    static Library load(const std::string& nameOrPath, const std::vector<std::string>& dontUse = {});
     [[nodiscard]] Json toJson() const;
     [[nodiscard]] int indexOf(std::string_view cellName) const;  // -1 when absent
     [[nodiscard]] const Cell* find(std::string_view cellName) const;

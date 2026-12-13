@@ -84,12 +84,12 @@ std::string writeVerilog(const MappedNetlist& nl) {
     for (size_t i = 0; i < nl.registers.size(); ++i) {
         const Register& r = nl.registers[i];
         const SeqCell& sc = nl.library->seqCells[nl.regCell[i]];
-        s += "  " + sc.name + " " + E(nl.regInst[i]) + " (.D(" +
+        s += "  " + sc.name + " " + E(nl.regInst[i]) + " (." + sc.dPin() + "(" +
              E(nl.nets[nl.outputs[static_cast<size_t>(r.dOut)].net].name) + "), ." + sc.clkPin() + "(" +
              E(nl.nets[nl.netOf(r.clk)].name) + "), ";
         if (r.rst.valid())
             s += std::string(".") + sc.rstPin() + "(" + E(nl.nets[nl.netOf(r.rst)].name) + "), ";
-        s += ".Q(" + E(nl.nets[nl.inputs[static_cast<size_t>(r.qIn)]].name) + "));\n";
+        s += "." + sc.qPin() + "(" + E(nl.nets[nl.inputs[static_cast<size_t>(r.qIn)]].name) + "));\n";
     }
     bool header = false;
     for (const auto& o : nl.outputs) {

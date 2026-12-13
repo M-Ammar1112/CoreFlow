@@ -176,7 +176,9 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
                  " gates): optimisation, mapping and verification may take a while; progress is reported "
                  "below (use -q to silence)");
 
-    r.library = std::make_shared<const Library>(Library::load(config.technology.library));
+    r.library =
+        std::make_shared<const Library>(Library::load(config.technology.library, config.technology.dontUse));
+    for (const std::string& n : r.library->notes) log.info("library: " + n);
     CostFn cost = makeMappedCostFn(r.library, config.synthesis.objective);
     MapOptions mo;
     mo.objective = config.synthesis.objective;
@@ -272,7 +274,7 @@ VerificationSummary verifyFiles(const VerifyRequest& req, Logger& log) {
     ast::Design rtl, impl;
     std::string top = req.top;
     Network lowered, implNet;
-    auto library = std::make_shared<const Library>(Library::load(req.library));
+    auto library = std::make_shared<const Library>(Library::load(req.library, req.dontUse));
     try {
         frontend::ParseOptions popts;
         popts.defines = req.defines;

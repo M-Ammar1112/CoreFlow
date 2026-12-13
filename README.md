@@ -26,7 +26,7 @@ for the exact list; anything outside it is rejected with a located error, never 
 |---|---|---|---|
 | Scope | RTL to mapped netlist, with built-in verification | RTL to netlist, large pass ecosystem | full RTL to GDSII flow |
 | Language | synthesizable SystemVerilog subset, one clock | most Verilog/SV (more with plugins) | via Yosys |
-| Mapping | 3-input cuts, generic JSON libraries | mature, timing-driven, Liberty | real PDKs |
+| Mapping | 3-input cuts, JSON libraries and Liberty (area + estimated delay) | mature, timing-driven, Liberty | real PDKs |
 | Placement, routing, timing sign-off | no | no | yes |
 
 Where CoreFlow is different: verification is part of every run (an independent RTL interpreter, BDD proofs,
@@ -88,7 +88,8 @@ Source options: `-D NAME[=VALUE]`, `-I dir`, `-f filelist`, `--ignore-initial` (
 `--x-as-zero` (resolve `x` don't-care bits to 0). `SYNTHESIS` is predefined. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md).
 
 Strategies: `basic`, `bdd`, `aig`, `qm`, `hybrid`. Objectives: `area`, `delay`, `balanced`. Libraries:
-`generic`, `nand`, `nor` or your own JSON file (see `libraries/`). Exit codes: 0 success, 1 usage or
+`generic`, `nand`, `nor`, your own JSON file (see `libraries/`) or a **Liberty `.lib`** file (`--library cells.lib`, optionally
+`--dont-use "*lpflow*,*_16"`; see [docs/LIBRARIES.md](docs/LIBRARIES.md)). Exit codes: 0 success, 1 usage or
 configuration error, 2 RTL rejected, 3 verification mismatch, 4 internal error.
 
 Each run writes a directory (`runs/<design>/` by default) with `config.resolved.yaml`, `intermediate/`
@@ -141,8 +142,8 @@ exhaustively by default.
   generation, so adder-heavy designs see little gain.
 * Mapping uses 3-input cuts and an area-flow heuristic, not an optimal covering. AIG rewriting is local
   (two-level), not cut-based. The SAT solver is a basic DPLL for small miters.
-* Delay is a nominal per-cell sum along paths; there is no load- or slew-dependent timing and no Liberty
-  parser.
+* Delay is a nominal per-cell sum along paths; there is no load- or slew-dependent timing. The Liberty reader takes
+  `area` and a table-mean delay only (see docs/LIBRARIES.md for what it skips).
 * RTL signals above 64 bits cannot be checked by the independent RTL interpreter (formal and netlist
   checks still run).
 * Results of the BDD and QM strategies are only adopted when the mapped cost improves, so they often

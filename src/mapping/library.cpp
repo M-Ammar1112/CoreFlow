@@ -3,6 +3,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "coreflow/mapping/liberty.hpp"
 #include "coreflow/utils/diagnostics.hpp"
 
 namespace coreflow {
@@ -225,6 +226,15 @@ Library Library::fromJson(const Json& j) {
             sc.area = c.at("area").asDouble();
             sc.delay = c.at("delay").asDouble();
             if (const Json* su = c.find("setup")) sc.setup = su->asDouble();
+            if (const Json* pins = c.find("pins")) {
+                auto get = [&](const char* key, std::string& dst) {
+                    if (const Json* p = pins->find(key)) dst = p->asString();
+                };
+                get("d", sc.dName);
+                get("q", sc.qName);
+                get("clk", sc.clkName);
+                get("rst", sc.rstName);
+            }
             if (sc.area < 0 || sc.delay < 0 || sc.setup < 0)
                 throw CoreFlowError("sequential cell '" + sc.name +
                                     "': area, delay and setup must be non-negative");
@@ -241,15 +251,25 @@ Library Library::fromJson(const Json& j) {
     return lib;
 }
 
-Library Library::load(const std::string& nameOrPath) {
-    if (const char* js = builtinLibraryJson(nameOrPath)) return fromJson(Json::parse(js));
+Library Library::load(const std::string& nameOrPath, const std::vector<std::string>& dontUse) {
+    if (const char* js = builtinLibraryJson(nameOrPath)) {
+        Library lib = fromJson(Json::parse(js));
+        lib.source = nameOrPath;
+        return lib;
+    }
     std::ifstream in(nameOrPath, std::ios::binary);
     if (!in)
         throw CoreFlowError("unknown library '" + nameOrPath +
-                            "' (built-in: generic, nand, nor; or give a JSON file path)");
+                            "' (built-in: generic, nand, nor; or give a JSON or Liberty .lib file path)");
     std::stringstream ss;
     ss << in.rdbuf();
-    return fromJson(Json::parse(ss.str()));
+    const auto dot = nameOrPath.rfind('.');
+    std::string ext = dot == std::string::npos ? "" : nameOrPath.substr(dot + 1);
+    for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    Library lib =
+        ext == "lib" ? parseLiberty(ss.str(), nameOrPath, dontUse) : fromJson(Json::parse(ss.str()));
+    lib.source = nameOrPath;
+    return lib;
 }
 
 Json Library::toJson() const {
@@ -280,6 +300,14 @@ Json Library::toJson() const {
             o["area"] = c.area;
             o["delay"] = c.delay;
             o["setup"] = c.setup;
+            if (!c.dName.empty() || !c.qName.empty() || !c.clkName.empty() || !c.rstName.empty()) {
+                Json pins = Json::object();
+                pins["d"] = c.dPin();
+                pins["q"] = c.qPin();
+                pins["clk"] = c.clkPin();
+                pins["rst"] = c.rstPin();
+                o["pins"] = std::move(pins);
+            }
             sq.push(std::move(o));
         }
         j["sequential"] = std::move(sq);
@@ -308,24 +336,27 @@ std::string Library::simulationModels() const {
              ";\nendmodule\n\n";
     }
     for (const SeqCell& c : seqCells) {
+        const std::string d = c.dPin(), q = c.qPin(), clk = c.clkPin(), rst = c.rstPin();
         switch (c.kind) {
             case SeqKind::Dff:
-                s += "module " + c.name +
-                     " (input D, input CLK, output reg Q);\n  always @(posedge CLK) Q <= D;\nendmodule\n\n";
+                s += "module " + c.name + " (input " + d + ", input " + clk + ", output reg " + q +
+                     ");\n  always @(posedge " + clk + ") " + q + " <= " + d + ";\nendmodule\n\n";
                 break;
             case SeqKind::DffReset:
-                s += "module " + c.name +
-                     " (input D, input CLK, input RN, output reg Q);\n  always @(posedge CLK or negedge "
-                     "RN)\n    if (!RN) Q <= 1'b0; else Q <= D;\nendmodule\n\n";
+                s += "module " + c.name + " (input " + d + ", input " + clk + ", input " + rst +
+                     ", output reg " + q + ");\n  always @(posedge " + clk + " or negedge " + rst +
+                     ")\n    if (!" + rst + ") " + q + " <= 1'b0; else " + q + " <= " + d +
+                     ";\nendmodule\n\n";
                 break;
             case SeqKind::DffSet:
-                s += "module " + c.name +
-                     " (input D, input CLK, input SN, output reg Q);\n  always @(posedge CLK or negedge "
-                     "SN)\n    if (!SN) Q <= 1'b1; else Q <= D;\nendmodule\n\n";
+                s += "module " + c.name + " (input " + d + ", input " + clk + ", input " + rst +
+                     ", output reg " + q + ");\n  always @(posedge " + clk + " or negedge " + rst +
+                     ")\n    if (!" + rst + ") " + q + " <= 1'b1; else " + q + " <= " + d +
+                     ";\nendmodule\n\n";
                 break;
             case SeqKind::Latch:
-                s += "module " + c.name +
-                     " (input D, input EN, output reg Q);\n  always @* if (EN) Q = D;\nendmodule\n\n";
+                s += "module " + c.name + " (input " + d + ", input " + clk + ", output reg " + q +
+                     ");\n  always @* if (" + clk + ") " + q + " = " + d + ";\nendmodule\n\n";
                 break;
         }
     }

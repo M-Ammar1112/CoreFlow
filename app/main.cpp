@@ -34,7 +34,9 @@ synth options:
   --top <module>          top module (default: the only non-instantiated module)
   --strategy <s>          basic | bdd | aig | qm | hybrid            (default: hybrid)
   --objective <o>         area | delay | balanced                    (default: area)
-  --library <l>           generic | nand | nor | path/to/lib.json    (default: generic)
+  --library <l>           generic | nand | nor | path/to/lib.json | path/to/cells.lib   (default: generic)
+  --dont-use <globs>      comma-separated Liberty cell-name patterns to ignore (e.g. "*lpflow*,*_16")
+| nand | nor | path/to/lib.json    (default: generic)
   --output <dir>          run directory                              (default: runs/<design>)
   --name <name>           design name used for file names
   --config <file>         YAML/JSON configuration (command-line options override it)
@@ -51,7 +53,7 @@ synth options:
                           (repeatable; relative paths are relative to the current directory)
   --ignore-initial        skip `initial` blocks with a warning instead of rejecting them
   --x-as-zero             resolve x/z "don't care" bits in expressions to 0 (with a warning)
-verify options:  --top, --library, --mode auto|exhaustive|random, --vectors, --seed, --sat, -D, -I, --ignore-initial, --x-as-zero
+verify options:  --top, --library, --dont-use, --mode auto|exhaustive|random, --vectors, --seed, --sat, -D, -I, --ignore-initial, --x-as-zero
 benchmark options: --objective, --library, --output <dir>, --strategies a,b,..., --no-verify
 global options:  -v/--verbose, -q/--quiet
 
@@ -67,9 +69,9 @@ struct Args {
     std::vector<std::string> defines, includeDirs, filelists;
 };
 
-const std::set<std::string> kValueOptions = {"top",     "strategy", "objective", "library",
-                                             "output",  "name",     "config",    "max-iterations",
-                                             "vectors", "seed",     "mode",      "strategies"};
+const std::set<std::string> kValueOptions = {"top",  "strategy",   "objective",      "library", "output",
+                                             "name", "config",     "max-iterations", "vectors", "seed",
+                                             "mode", "strategies", "dont-use"};
 const std::set<std::string> kFlagOptions = {"no-verify", "sat",  "no-graphs", "no-html",    "verbose",
                                             "quiet",     "help", "version",   "no-latches", "ignore-initial",
                                             "x-as-zero"};
@@ -153,6 +155,18 @@ uint64_t toUint(const std::string& s, const char* what) {
     }
 }
 
+std::vector<std::string> splitCommas(const std::string& s) {
+    std::vector<std::string> out;
+    size_t st = 0;
+    while (st <= s.size()) {
+        size_t e = s.find(',', st);
+        if (e == std::string::npos) e = s.size();
+        if (e > st) out.push_back(s.substr(st, e - st));
+        st = e + 1;
+    }
+    return out;
+}
+
 /// Reads a simulator-style file list: one source per line, `//` and `#` comments, `-D`, `-I`, `-f`,
 /// `+define+NAME=VAL+...` and `+incdir+dir+...` entries. Nested lists are allowed (depth-limited).
 void readFilelist(const std::string& path, Config& c, int depth = 0) {
@@ -217,6 +231,7 @@ void applyCommon(const Args& a, Config& c) {
     if (auto* v = opt("strategy")) c.synthesis.strategy = strategyFromString(*v);
     if (auto* v = opt("objective")) c.synthesis.objective = objectiveFromString(*v);
     if (auto* v = opt("library")) c.technology.library = *v;
+    if (auto* v = opt("dont-use")) c.technology.dontUse = splitCommas(*v);
     if (auto* v = opt("output")) c.output.directory = *v;
     if (auto* v = opt("max-iterations"))
         c.synthesis.maxIterations = static_cast<int>(toUint(*v, "max-iterations"));
@@ -273,6 +288,7 @@ int cmdVerify(const Args& a, Logger& log) {
     req.rtlSources.assign(a.positional.begin(), a.positional.end() - 1);
     if (auto it = a.options.find("top"); it != a.options.end()) req.top = it->second;
     if (auto it = a.options.find("library"); it != a.options.end()) req.library = it->second;
+    if (auto it = a.options.find("dont-use"); it != a.options.end()) req.dontUse = splitCommas(it->second);
     if (auto it = a.options.find("mode"); it != a.options.end()) req.sim.mode = it->second;
     if (auto it = a.options.find("vectors"); it != a.options.end())
         req.sim.randomVectors = toUint(it->second, "vectors");

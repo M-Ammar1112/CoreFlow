@@ -18,6 +18,7 @@ add_executable(coreflow_tests
   unit/test_sequential.cpp
   unit/test_systemverilog.cpp
   unit/test_frontend_options.cpp
+  unit/test_liberty.cpp
   unit/test_network.cpp
   unit/test_optimization.cpp
   unit/test_bdd.cpp
@@ -51,6 +52,11 @@ add_test(NAME cli.filelist_and_defines
   COMMAND ${CF} synth -f tests/regression/filelist_test.f -DFOO=1 -I examples --ignore-initial --x-as-zero
           --output ${CMAKE_CURRENT_BINARY_DIR}/cli_filelist -q --no-graphs
   WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+add_test(NAME cli.liberty_library
+  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/sequential/counter4.v --library ${PROJECT_SOURCE_DIR}/tests/data/mini.lib
+          --dont-use "*lpflow*" --output ${CMAKE_CURRENT_BINARY_DIR}/cli_liberty -q --no-graphs)
+add_test(NAME cli.liberty_missing COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/full_adder.v --library /nonexistent.lib -q)
+set_tests_properties(cli.liberty_missing PROPERTIES WILL_FAIL TRUE)
 add_test(NAME cli.missing_filelist COMMAND ${CF} synth -f /nonexistent.f -q)
 set_tests_properties(cli.missing_filelist PROPERTIES WILL_FAIL TRUE)
 add_test(NAME cli.verify_ok

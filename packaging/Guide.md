@@ -100,7 +100,8 @@ synthesis:
   objective: area
   max_iterations: 10
 technology:
-  library: generic
+  library: generic                  # generic | nand | nor | file.json | file.lib
+  # dont_use: ["*lpflow*"]          # Liberty cell-name globs to ignore
 verification:
   enabled: true
   mode: auto                       # auto | exhaustive | random
@@ -157,6 +158,17 @@ Copy `libraries/generic.json`, edit the cells (name, input pins, a Boolean `func
 `"~(A & B)"` or `"S ? B : A"`, `area`, `delay`) and pass it with `--library my_lib.json`. A library must be
 functionally complete; CoreFlow decomposes gates a library lacks (e.g. NAND-only). The shipped numbers
 are **illustrative estimates, not silicon data**.
+
+### Liberty libraries
+
+`--library path/to/cells.lib` reads a Liberty file directly (the extension must be `.lib`). Supported: single-output
+combinational cells with a `function` (1 to 6 inputs), rising-edge flip-flops with optional active-low asynchronous
+clear or preset, and active-high latches. Skipped, with a count and an example per reason in the log: multi-output,
+bus, tri-state and clock-gating cells, scan/enable flip-flops, falling-edge clocks, active-high resets, tie cells and
+cells marked `dont_use`. Use `--dont-use "glob,glob"` (or `technology.dont_use` in the YAML) to exclude more, for
+example low-power or clock-tree cells. Area is the Liberty `area`; delay is the mean of the cell's `cell_rise` /
+`cell_fall` table entries (ns) - an **estimate**, with no slew or load modelling. `scripts/liberty_smoke.sh` runs a
+smoke test on the SkyWater sky130 library (downloaded on demand, not shipped).
 
 ## 8. Troubleshooting
 

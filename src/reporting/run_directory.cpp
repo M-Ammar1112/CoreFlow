@@ -161,7 +161,9 @@ std::string netlistJsonToDot(const std::string& jsonPath) {
     std::stringstream ss;
     ss << in.rdbuf();
     Json j = Json::parse(ss.str());
-    auto lib = std::make_shared<const Library>(Library::load(j.at("library").asString()));
+    const Json* src = j.find("library_source");
+    auto lib =
+        std::make_shared<const Library>(Library::load(src ? src->asString() : j.at("library").asString()));
     return writeDot(MappedNetlist::fromJson(j, lib));
 }
 

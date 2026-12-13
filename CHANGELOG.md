@@ -2,6 +2,9 @@
 
 ## Unreleased (0.2.0 in development)
 
+* New: Liberty (`.lib`) reader (`--library cells.lib`, `--dont-use`, `technology.dont_use`): combinational cells, rising-edge
+  flip-flops with active-low async clear/preset, latches; area and a table-mean delay estimate; skipped cells are
+  reported. Flip-flop pin names now come from the library. `scripts/liberty_smoke.sh` runs sky130 (downloaded, not shipped).
 * `scripts/bench_public.sh`: runs CoreFlow (and Yosys+ABC when installed) on public designs (picorv32 and the EPFL
   suite are downloaded on demand, never committed) and writes a Markdown table; list in `benchmarks/public_designs.txt`.
 * CLI/config: `-D`, `-I`, `-f filelist`, `--ignore-initial`, `--x-as-zero`; `SYNTHESIS` is predefined.

@@ -56,6 +56,7 @@ struct VerifyRequest {
     std::string netlistPath;
     std::string top;
     std::string library = "generic";
+    std::vector<std::string> dontUse;
     SimOptions sim;
     bool sat = false;
     std::vector<std::string> defines;

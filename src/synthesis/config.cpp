@@ -159,8 +159,22 @@ Config Config::fromJson(const Json& j) {
         r.number(*o, "optimization", "cone_time_budget_seconds", c.optimization.coneTimeBudgetSeconds);
     }
     if (const Json* t = r.section(j, "technology")) {
-        r.unknownKeys(*t, "technology", {"library"});
+        r.unknownKeys(*t, "technology", {"library", "dont_use"});
         r.str(*t, "technology", "library", c.technology.library);
+        if (const Json* du = t->find("dont_use"); du && !du->isNull()) {
+            if (du->isString()) {
+                c.technology.dontUse.push_back(du->asString());
+            } else if (du->isArray()) {
+                for (const Json& e : du->items()) {
+                    if (e.isString())
+                        c.technology.dontUse.push_back(e.asString());
+                    else
+                        r.errors.push_back("'technology.dont_use' entries must be strings");
+                }
+            } else {
+                r.errors.push_back("'technology.dont_use' must be a list of strings");
+            }
+        }
     }
     if (const Json* v = r.section(j, "verification")) {
         r.unknownKeys(*v, "verification",
@@ -265,6 +279,11 @@ Json Config::toJson() const {
     j["optimization"] = std::move(o);
     Json t = Json::object();
     t["library"] = technology.library;
+    if (!technology.dontUse.empty()) {
+        Json du = Json::array();
+        for (const auto& pat : technology.dontUse) du.push(pat);
+        t["dont_use"] = std::move(du);
+    }
     j["technology"] = std::move(t);
     Json v = Json::object();
     v["enabled"] = verification.enabled;

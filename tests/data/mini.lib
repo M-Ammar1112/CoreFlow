@@ -1,0 +1,109 @@
+/* Small hand-written Liberty file used by CoreFlow's tests. Cell names and numbers are invented. */
+library (mini_test_lib) {
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  lu_table_template (delay_template) { variable_1 : input_net_transition; variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.1"); index_2 ("0.001, 0.01"); }
+
+  cell (mt_inv_1) { area : 3.75;
+    pin (A) { direction : input; capacitance : 0.002; }
+    pin (Y) { direction : output; function : "!A";
+      timing () { related_pin : "A"; timing_sense : negative_unate;
+        cell_rise (delay_template) { values ("0.02, 0.04", "0.03, 0.05"); }
+        cell_fall (delay_template) { values ("0.01, 0.03", "0.02, 0.04"); } } } }
+  cell (mt_buf_1) { area : 5.0;
+    pin (A) { direction : input; }
+    pin (X) { direction : output; function : "A";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.05, 0.07", "0.06, 0.08"); }
+                  cell_fall (delay_template) { values ("0.05, 0.07", "0.06, 0.08"); } } } }
+  cell (mt_nand2_1) { area : 3.75;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "!(A&B)";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.04, 0.06", "0.05, 0.07"); }
+                  cell_fall (delay_template) { values ("0.03, 0.05", "0.04, 0.06"); } } } }
+  cell (mt_nor2_1) { area : 3.75;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "(A+B)'";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.05, 0.07", "0.06, 0.08"); }
+                  cell_fall (delay_template) { values ("0.03, 0.05", "0.04, 0.06"); } } } }
+  cell (mt_and2_1) { area : 6.25;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (X) { direction : output; function : "A B";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.07, 0.09", "0.08, 0.10"); }
+                  cell_fall (delay_template) { values ("0.07, 0.09", "0.08, 0.10"); } } } }
+  cell (mt_or2_1) { area : 6.25;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (X) { direction : output; function : "A | B";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.07, 0.09", "0.08, 0.10"); }
+                  cell_fall (delay_template) { values ("0.07, 0.09", "0.08, 0.10"); } } } }
+  cell (mt_xor2_1) { area : 8.75;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (X) { direction : output; function : "A^B";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.09, 0.11", "0.10, 0.12"); }
+                  cell_fall (delay_template) { values ("0.09, 0.11", "0.10, 0.12"); } } } }
+  cell (mt_xnor2_1) { area : 8.75;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "!(A^B)";
+      timing () { related_pin : "A"; cell_rise (delay_template) { values ("0.09, 0.11", "0.10, 0.12"); }
+                  cell_fall (delay_template) { values ("0.09, 0.11", "0.10, 0.12"); } } } }
+  cell (mt_mux2_1) { area : 11.25;
+    pin (A0) { direction : input; } pin (A1) { direction : input; } pin (S) { direction : input; }
+    pin (X) { direction : output; function : "(A0&!S) | (A1&S)";
+      timing () { related_pin : "S"; cell_rise (delay_template) { values ("0.10, 0.12", "0.11, 0.13"); }
+                  cell_fall (delay_template) { values ("0.10, 0.12", "0.11, 0.13"); } } } }
+  cell (mt_a21oi_1) { area : 5.0;
+    pin (A1) { direction : input; } pin (A2) { direction : input; } pin (B1) { direction : input; }
+    pin (Y) { direction : output; function : "!((A1&A2) | B1)"; } }
+
+  /* sequential cells */
+  cell (mt_dff_1) { area : 20.0;
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; }
+    pin (CLK) { direction : input; clock : true; }
+    pin (D) { direction : input;
+      timing () { related_pin : "CLK"; timing_type : setup_rising;
+        rise_constraint (delay_template) { values ("0.1, 0.1", "0.1, 0.1"); }
+        fall_constraint (delay_template) { values ("0.2, 0.2", "0.2, 0.2"); } } }
+    pin (Q) { direction : output; function : "IQ";
+      timing () { related_pin : "CLK"; timing_type : rising_edge;
+        cell_rise (delay_template) { values ("0.30, 0.30", "0.30, 0.30"); }
+        cell_fall (delay_template) { values ("0.30, 0.30", "0.30, 0.30"); } } }
+    pin (Q_N) { direction : output; function : "IQN"; } }
+  cell (mt_dffr_1) { area : 25.0;
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RESET_B"; }
+    pin (CLK) { direction : input; clock : true; } pin (D) { direction : input; } pin (RESET_B) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } }
+  cell (mt_dffs_1) { area : 25.0;
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; preset : "!SET_B"; }
+    pin (CLK) { direction : input; } pin (D) { direction : input; } pin (SET_B) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } }
+  cell (mt_dlatch_1) { area : 15.0;
+    latch (IQ, IQN) { enable : "GATE"; data_in : "D"; }
+    pin (GATE) { direction : input; } pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } }
+
+  /* cells that must be skipped, each for a different reason */
+  cell (mt_ha_1) { area : 12.0;
+    pin (A) { direction : input; } pin (B) { direction : input; }
+    pin (SUM) { direction : output; function : "A^B"; }
+    pin (COUT) { direction : output; function : "A&B"; } }
+  cell (mt_tie_1) { area : 3.0;
+    pin (HI) { direction : output; function : "1"; } }
+  cell (mt_dffn_1) { area : 22.0;
+    ff (IQ, IQN) { clocked_on : "!CLK_N"; next_state : "D"; }
+    pin (CLK_N) { direction : input; } pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } }
+  cell (mt_sdff_1) { area : 30.0;
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "(D&!SCE) | (SCD&SCE)"; }
+    pin (CLK) { direction : input; } pin (D) { direction : input; } pin (SCD) { direction : input; }
+    pin (SCE) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } }
+  cell (mt_tri_1) { area : 9.0;
+    pin (A) { direction : input; } pin (TE) { direction : input; }
+    pin (Z) { direction : output; function : "A"; three_state : "!TE"; } }
+  cell (mt_hidden_1) { area : 1.0; dont_use : true;
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; function : "A"; } }
+  cell (mt_lpflow_buf_1) { area : 2.0;
+    pin (A) { direction : input; }
+    pin (X) { direction : output; function : "A"; } }
+}

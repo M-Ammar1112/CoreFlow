@@ -56,7 +56,7 @@ The AST, the Boolean network and the mapped netlist are three separate represent
 | `ir`           | `Network` DAG (topo sort, cycle detection, cones, fan-out, replace, dead-node removal), rule-driven `NetBuilder` with structural hashing |
 | `optimization` | independently switchable Boolean passes and the iterative pass manager |
 | `synthesis`    | ROBDD, AIG, Quine-McCluskey, strategies, cost model, flow driver, configuration |
-| `mapping`      | JSON cell library, mapped netlist, technology mapper |
+| `mapping`      | JSON and Liberty cell libraries, mapped netlist, technology mapper |
 | `analysis`     | area / depth / fan-out / arrival-time / critical-path analysis |
 | `verification` | bit-parallel simulators, independent RTL interpreter, equivalence checker |
 | `reporting`    | netlist writers (Verilog, JSON, DOT), reports (txt, JSON, CSV, HTML), run directory layout |
@@ -95,7 +95,7 @@ The AST, the Boolean network and the mapped netlist are three separate represent
 | 5 | documentation, CI, install/export, contribution guide | done |
 | 6 | sequential synthesis: DFF/DFFR/DFFS/DLATCH, async reset/set, sequential verification | done |
 | 7 | SystemVerilog (1800-2017) synthesizable subset: preprocessor, specializer, signed arithmetic, `* / % **`, generate, functions, enums/structs/packages, memories, progress logging | done |
-| next | cut-based AIG rewriting, Liberty parsing, a stronger (CDCL) SAT solver than the current DPLL miter check, LUT mapping, multi-clock domains, interfaces, `parameter type`, RAM macro mapping | open |
+| next | cut-based AIG rewriting, Liberty timing tables (slew/load), a stronger (CDCL) SAT solver than the current DPLL miter check, LUT mapping, multi-clock domains, interfaces, `parameter type`, RAM macro mapping | open |
 
 ## Testing
 

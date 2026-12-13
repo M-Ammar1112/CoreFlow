@@ -26,6 +26,7 @@ struct Config {
     OptimizationOptions optimization;
     struct Technology {
         std::string library = "generic";
+        std::vector<std::string> dontUse;  // Liberty cell-name globs to ignore
     } technology;
     struct Verification {
         bool enabled = true;
