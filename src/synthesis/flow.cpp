@@ -20,6 +20,7 @@ SimOptions simOptions(const Config::Verification& v) {
     s.exhaustiveLimit = v.exhaustiveLimit;
     s.randomVectors = v.randomVectors;
     s.seed = v.seed;
+    s.rtlTimeBudgetSeconds = v.rtlTimeBudgetSeconds;
     return s;
 }
 

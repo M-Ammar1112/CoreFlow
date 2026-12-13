@@ -36,6 +36,7 @@ struct Config {
         bool formal = true;  // BDD proof (lowered network vs mapped netlist)
         bool sat = false;    // additionally run the SAT miter check
         uint64_t satDecisionLimit = 2000000;
+        double rtlTimeBudgetSeconds = 60;  // cap on RTL-interpreter simulation time (0 = unlimited)
     } verification;
     struct Output {
         std::string directory;  // empty = runs/<design name>

@@ -105,6 +105,7 @@ verification:
   enabled: true
   mode: auto                       # auto | exhaustive | random
   random_vectors: 1000
+  rtl_time_budget_seconds: 60        # cap on RTL-interpreter simulation time (0 = unlimited)
   seed: 42
 output:
   directory: runs/full_adder

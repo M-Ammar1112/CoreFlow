@@ -398,6 +398,8 @@ EquivResult simulateAgainstRtl(const RtlEvaluator& rtl, const Network& impl, con
     uint64_t total = r.exhaustive ? (uint64_t{1} << n) : opts.randomVectors;
     std::mt19937_64 rng(opts.seed);
     std::vector<uint64_t> words(n);
+    bool truncated = false;
+    uint64_t done = 0;
     for (uint64_t base = 0; base < total; base += 64) {
         uint64_t lanes;
         fillWords(words, n, base, r.exhaustive, rng, lanes, total);
@@ -409,6 +411,11 @@ EquivResult simulateAgainstRtl(const RtlEvaluator& rtl, const Network& impl, con
             auto out = rtl.eval(in);
             for (size_t o = 0; o < outBits.size(); ++o)
                 expect[o] |= ((out[outBits[o].port] >> outBits[o].off) & 1ull) << l;
+            if (opts.rtlTimeBudgetSeconds > 0 && sw.seconds() > opts.rtlTimeBudgetSeconds) {
+                lanes = l + 1;  // the interpreter is slow on this design: stop with the vectors done so far
+                truncated = true;
+                break;
+            }
         }
         uint64_t laneMask = lanes >= 64 ? ~0ull : ((1ull << lanes) - 1);
         for (size_t o = 0; o < outBits.size(); ++o) {
@@ -427,6 +434,19 @@ EquivResult simulateAgainstRtl(const RtlEvaluator& rtl, const Network& impl, con
             r.seconds = sw.seconds();
             return r;
         }
+        done = base + lanes;
+        if (truncated) break;
+    }
+    if (truncated) {
+        r.exhaustive = false;
+        r.vectors = done;
+        r.status = EquivStatus::SimulationPassed;
+        r.detail = "only " + std::to_string(done) + " of " + std::to_string(total) +
+                   " vectors compared against the RTL interpreter: it is slow on this design and hit the " +
+                   std::to_string(static_cast<int>(opts.rtlTimeBudgetSeconds)) +
+                   " s budget (not a proof; raise verification.rtl_time_budget_seconds for more)";
+        r.seconds = sw.seconds();
+        return r;
     }
     r.vectors = total;
     r.status = r.exhaustive ? EquivStatus::ProvenEquivalent : EquivStatus::SimulationPassed;

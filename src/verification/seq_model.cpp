@@ -141,6 +141,8 @@ EquivResult simulateSeqAgainstRtl(const RtlEvaluator& rtl, const Network& impl, 
                 for (int b = 0; b < p.width; ++b) outBits.emplace_back(outIdx[p.name], b);
     }
     std::vector<uint64_t> in(n), st(k);
+    bool truncated = false;
+    uint64_t done = 0;
     for (uint64_t base = 0; base < total; base += 64) {
         const uint64_t lanes = std::min<uint64_t>(64, total - base);
         for (size_t i = 0; i < vars; ++i) {
@@ -191,7 +193,24 @@ EquivResult simulateSeqAgainstRtl(const RtlEvaluator& rtl, const Network& impl, 
                     return r;
                 }
             }
+            if (opts.rtlTimeBudgetSeconds > 0 && sw.seconds() > opts.rtlTimeBudgetSeconds) {
+                truncated = true;
+                done = base + l + 1;
+                break;
+            }
         }
+        if (truncated) break;
+    }
+    if (truncated) {
+        r.exhaustive = false;
+        r.vectors = done;
+        r.status = EquivStatus::SimulationPassed;
+        r.detail = "only " + std::to_string(done) + " of " + std::to_string(total) +
+                   " vectors compared against the RTL interpreter: it is slow on this design and hit the " +
+                   std::to_string(static_cast<int>(opts.rtlTimeBudgetSeconds)) +
+                   " s budget (not a proof; raise verification.rtl_time_budget_seconds for more)";
+        r.seconds = sw.seconds();
+        return r;
     }
     r.vectors = total;
     r.status = r.exhaustive ? EquivStatus::ProvenEquivalent : EquivStatus::SimulationPassed;

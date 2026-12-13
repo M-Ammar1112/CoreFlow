@@ -23,5 +23,8 @@ implements signed/unsigned arithmetic, `* / % **`, shifts, casts and wildcard co
 arithmetic examples under `examples/systemverilog/` are additionally cross-checked against Icarus Verilog in CTest
 (division by zero excluded: CoreFlow defines it as an all-ones quotient, simulators give `x`).
 
-Limits: the RTL interpreter handles signals up to 64 bits; BDDs can blow up on multiplier-like
+Limits: RTL simulation has a time budget (`verification.rtl_time_budget_seconds`, default 60 s): on designs where
+the interpreter is slow (e.g. large unrolled constant functions such as LFSR/CRC mask generators) it stops early and the
+result says how many vectors were actually compared (still `SIMULATION_PASSED`, never a proof). The interpreter
+handles signals up to 64 bits; BDDs can blow up on multiplier-like
 structure (hence the limits and the INCONCLUSIVE status); the DPLL solver is meant for small miters.

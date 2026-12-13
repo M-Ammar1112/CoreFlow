@@ -40,6 +40,7 @@ struct SimOptions {
     unsigned exhaustiveLimit = 18;  // auto: exhaustive when the design has at most this many input bits
     uint64_t randomVectors = 1000;
     uint64_t seed = 42;
+    double rtlTimeBudgetSeconds = 60;  // stop the RTL interpreter loop after this long (0 = no limit)
 };
 
 /// Formal check by ROBDDs built in one shared manager; inputs and outputs are matched by name.

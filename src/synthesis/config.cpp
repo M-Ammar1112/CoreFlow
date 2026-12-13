@@ -141,8 +141,8 @@ Config Config::fromJson(const Json& j) {
     }
     if (const Json* o = r.section(j, "optimization")) {
         std::set<std::string> allowed(kPassKeys.begin(), kPassKeys.end());
-        for (const char* k : {"bdd", "aig", "max_bdd_nodes", "max_qm_inputs", "bdd_time_limit_seconds", "cone_time_budget_seconds",
-                              "max_bdd_cone_inputs"})
+        for (const char* k : {"bdd", "aig", "max_bdd_nodes", "max_qm_inputs", "bdd_time_limit_seconds",
+                              "cone_time_budget_seconds", "max_bdd_cone_inputs"})
             allowed.insert(k);
         r.unknownKeys(*o, "optimization", allowed);
         for (const auto& k : kPassKeys) {
@@ -165,7 +165,7 @@ Config Config::fromJson(const Json& j) {
     if (const Json* v = r.section(j, "verification")) {
         r.unknownKeys(*v, "verification",
                       {"enabled", "mode", "random_vectors", "seed", "exhaustive_limit", "formal", "sat",
-                       "sat_decision_limit"});
+                       "sat_decision_limit", "rtl_time_budget_seconds"});
         r.boolean(*v, "verification", "enabled", c.verification.enabled);
         r.str(*v, "verification", "mode", c.verification.mode);
         r.integer(*v, "verification", "random_vectors", c.verification.randomVectors, 1);
@@ -174,6 +174,7 @@ Config Config::fromJson(const Json& j) {
         r.boolean(*v, "verification", "formal", c.verification.formal);
         r.boolean(*v, "verification", "sat", c.verification.sat);
         r.integer(*v, "verification", "sat_decision_limit", c.verification.satDecisionLimit, 1);
+        r.number(*v, "verification", "rtl_time_budget_seconds", c.verification.rtlTimeBudgetSeconds);
     }
     if (const Json* o = r.section(j, "output")) {
         r.unknownKeys(*o, "output", {"directory", "generate_graphs", "generate_html"});
@@ -274,6 +275,7 @@ Json Config::toJson() const {
     v["formal"] = verification.formal;
     v["sat"] = verification.sat;
     v["sat_decision_limit"] = verification.satDecisionLimit;
+    v["rtl_time_budget_seconds"] = verification.rtlTimeBudgetSeconds;
     j["verification"] = std::move(v);
     Json out = Json::object();
     out["directory"] = output.directory;
