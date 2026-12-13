@@ -59,6 +59,7 @@ The AST, the Boolean network and the mapped netlist are three separate represent
 | `mapping`      | JSON and Liberty cell libraries, mapped netlist, technology mapper |
 | `analysis`     | area / depth / fan-out / arrival-time / critical-path analysis |
 | `verification` | bit-parallel simulators, independent RTL interpreter, equivalence checker |
+| `io`           | BLIF and AIGER readers/writers, Yosys-compatible JSON writer |
 | `reporting`    | netlist writers (Verilog, JSON, DOT), reports (txt, JSON, CSV, HTML), run directory layout |
 
 ## Design decisions

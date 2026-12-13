@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "coreflow/io/exchange.hpp"
 #include "coreflow/reporting/netlist_writer.hpp"
 #include "coreflow/reporting/reports.hpp"
 #include "coreflow/utils/yaml.hpp"
@@ -99,6 +100,20 @@ RunOutputs writeRunDirectory(const SynthesisResult& r, const Logger& log, const 
     w.write("results/" + name + ".netlist.v", r.netlistVerilog);
     w.write("results/" + name + ".netlist.json", r.netlist.toJson().dump() + "\n");
     w.write("results/coreflow_cells.v", r.cellModels);
+    for (const std::string& f : r.config.output.emit) {
+        try {
+            if (f == "blif")
+                w.write("results/" + name + ".blif", writeBlif(r.optimized));
+            else if (f == "aag")
+                w.write("results/" + name + ".aag", writeAiger(r.optimized, false));
+            else if (f == "aig")
+                w.write("results/" + name + ".aig", writeAiger(r.optimized, true));
+            else if (f == "yosys")
+                w.write("results/" + name + ".yosys.json", writeYosysJson(r.netlist).dump() + "\n");
+        } catch (const CoreFlowError& e) {
+            out.warnings.push_back("not written (" + f + "): " + e.what());
+        }
+    }
     w.write("results/" + name + "_tb.v", writeTestbench(r.netlist));
 
     std::string svgText;

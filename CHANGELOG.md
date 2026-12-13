@@ -2,6 +2,9 @@
 
 ## Unreleased (0.2.0 in development)
 
+* New: BLIF and AIGER (`aag`/`aig`) input to `synth`, BLIF/AIGER output and Yosys-compatible JSON netlists (`--emit`,
+  `output.emit`; default `blif,yosys`). Registers with asynchronous reset/set are refused by BLIF/AIGER (warning, no file).
+  Cross-checked by Yosys in CTest (`yosys.*`). See docs/FORMATS.md.
 * New: Liberty (`.lib`) reader (`--library cells.lib`, `--dont-use`, `technology.dont_use`): combinational cells, rising-edge
   flip-flops with active-low async clear/preset, latches; area and a table-mean delay estimate; skipped cells are
   reported. Flip-flop pin names now come from the library. `scripts/liberty_smoke.sh` runs sky130 (downloaded, not shipped).

@@ -87,6 +87,10 @@ coreflow benchmark examples/
 Source options: `-D NAME[=VALUE]`, `-I dir`, `-f filelist`, `--ignore-initial` (skip `initial` blocks with a warning),
 `--x-as-zero` (resolve `x` don't-care bits to 0). `SYNTHESIS` is predefined. See [docs/VERILOG_SUBSET.md](docs/VERILOG_SUBSET.md).
 
+Inputs may also be **BLIF** or **AIGER** files (`coreflow synth design.blif`); `--emit blif,aag,aig,yosys` writes the
+optimised network / the mapped netlist as BLIF, AIGER or Yosys-compatible JSON (default `blif,yosys`). See
+[docs/FORMATS.md](docs/FORMATS.md).
+
 Strategies: `basic`, `bdd`, `aig`, `qm`, `hybrid`. Objectives: `area`, `delay`, `balanced`. Libraries:
 `generic`, `nand`, `nor`, your own JSON file (see `libraries/`) or a **Liberty `.lib`** file (`--library cells.lib`, optionally
 `--dont-use "*lpflow*,*_16"`; see [docs/LIBRARIES.md](docs/LIBRARIES.md)). Exit codes: 0 success, 1 usage or

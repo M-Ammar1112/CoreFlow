@@ -46,6 +46,7 @@ synth options:
   --seed <n>              random seed                                (default: 42)
   --sat                   additionally run the SAT miter check
   --no-graphs / --no-html skip graph / HTML output
+  --emit <list>           exchange files next to the netlist: blif,aag,aig,yosys,none  (default: blif,yosys)
   --no-latches            treat inferred latches as errors (default: map them to latch cells)
   -D NAME[=VALUE]         predefine a macro (repeatable; also --define)
   -I <dir>                add an `include search directory (repeatable; also --include-dir)
@@ -71,7 +72,7 @@ struct Args {
 
 const std::set<std::string> kValueOptions = {"top",  "strategy",   "objective",      "library", "output",
                                              "name", "config",     "max-iterations", "vectors", "seed",
-                                             "mode", "strategies", "dont-use"};
+                                             "mode", "strategies", "dont-use",       "emit"};
 const std::set<std::string> kFlagOptions = {"no-verify", "sat",  "no-graphs", "no-html",    "verbose",
                                             "quiet",     "help", "version",   "no-latches", "ignore-initial",
                                             "x-as-zero"};
@@ -243,6 +244,16 @@ void applyCommon(const Args& a, Config& c) {
     if (a.flags.count("no-latches")) c.synthesis.allowLatches = false;
     if (a.flags.count("no-graphs")) c.output.generateGraphs = false;
     if (a.flags.count("no-html")) c.output.generateHtml = false;
+    if (auto* v = opt("emit")) {
+        c.output.emit.clear();
+        for (const auto& f : splitCommas(*v)) {
+            if (f == "none") continue;
+            if (f != "blif" && f != "aag" && f != "aig" && f != "yosys")
+                throw CoreFlowError("option '--emit': unknown format '" + f +
+                                    "' (blif, aag, aig, yosys, none)");
+            c.output.emit.push_back(f);
+        }
+    }
     if (a.flags.count("verbose")) c.verbose = true;
     c.optimization.maxIterations = c.synthesis.maxIterations;
     c.validate();
@@ -271,6 +282,7 @@ int cmdSynth(const Args& a, Logger& log) {
     std::cout << "\nOutputs written to: " << out.directory << "\n  netlist: "
               << (fs::path(out.directory) / "results" / (r.designName + ".netlist.v")).string()
               << "\n  report : " << (fs::path(out.directory) / "reports" / "summary.rpt").string() << "\n";
+    for (const auto& w : out.warnings) std::cout << "  warning: " << w << "\n";
     if (r.config.output.generateGraphs && out.svgSkippedLarge)
         std::cout << "  (SVG skipped: " << r.analysis.cellCount
                   << " cells is too large for a Graphviz layout; "

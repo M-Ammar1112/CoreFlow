@@ -19,6 +19,7 @@ add_executable(coreflow_tests
   unit/test_systemverilog.cpp
   unit/test_frontend_options.cpp
   unit/test_liberty.cpp
+  unit/test_exchange.cpp
   unit/test_network.cpp
   unit/test_optimization.cpp
   unit/test_bdd.cpp
@@ -57,6 +58,13 @@ add_test(NAME cli.liberty_library
           --dont-use "*lpflow*" --output ${CMAKE_CURRENT_BINARY_DIR}/cli_liberty -q --no-graphs)
 add_test(NAME cli.liberty_missing COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/full_adder.v --library /nonexistent.lib -q)
 set_tests_properties(cli.liberty_missing PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli.synth_blif
+  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/exchange/adder2.blif --output ${CMAKE_CURRENT_BINARY_DIR}/cli_blif
+          --emit blif,aag,aig,yosys -q --no-graphs)
+add_test(NAME cli.synth_aiger
+  COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/exchange/half_adder.aag --output ${CMAKE_CURRENT_BINARY_DIR}/cli_aag -q --no-graphs)
+add_test(NAME cli.bad_emit COMMAND ${CF} synth ${PROJECT_SOURCE_DIR}/examples/full_adder.v --emit vhdl -q)
+set_tests_properties(cli.bad_emit PROPERTIES WILL_FAIL TRUE)
 add_test(NAME cli.missing_filelist COMMAND ${CF} synth -f /nonexistent.f -q)
 set_tests_properties(cli.missing_filelist PROPERTIES WILL_FAIL TRUE)
 add_test(NAME cli.verify_ok
@@ -99,4 +107,32 @@ if(COREFLOW_IVERILOG AND COREFLOW_VVP)
   endforeach()
 else()
   message(STATUS "Icarus Verilog not found: iverilog.* regression tests are skipped")
+endif()
+
+# Exchange formats cross-checked by Yosys (optional tool).
+find_program(COREFLOW_YOSYS yosys)
+if(COREFLOW_YOSYS)
+  foreach(spec full_adder:full_adder alu:alu comparator:comparator priority_encoder:priority_encoder
+               ripple_adder4:ripple_adder4 mux4:mux4)
+    string(REPLACE ":" ";" parts ${spec})
+    list(GET parts 0 dname)
+    list(GET parts 1 top)
+    add_test(NAME yosys.${dname}
+      COMMAND ${CMAKE_COMMAND} -DCOREFLOW=$<TARGET_FILE:coreflow> -DYOSYS=${COREFLOW_YOSYS}
+              -DDESIGN=${PROJECT_SOURCE_DIR}/examples/${dname}.v -DTOP=${top}
+              -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/yosys
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/regression/YosysCheck.cmake)
+  endforeach()
+  foreach(spec seq_detector:seq_detector latch_dlatch:latch_dlatch)
+    string(REPLACE ":" ";" parts ${spec})
+    list(GET parts 0 dname)
+    list(GET parts 1 top)
+    add_test(NAME yosys.seq.${dname}
+      COMMAND ${CMAKE_COMMAND} -DCOREFLOW=$<TARGET_FILE:coreflow> -DYOSYS=${COREFLOW_YOSYS}
+              -DDESIGN=${PROJECT_SOURCE_DIR}/examples/sequential/${dname}.v -DTOP=${top} -DSEQ=1
+              -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/yosys
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/regression/YosysCheck.cmake)
+  endforeach()
+else()
+  message(STATUS "Yosys not found: yosys.* exchange-format cross-checks are skipped")
 endif()

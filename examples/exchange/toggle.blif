@@ -1,0 +1,9 @@
+# T flip-flop with enable: a clocked BLIF design (no asynchronous reset).
+.model toggle
+.inputs clk en
+.outputs q
+.latch d q re clk 0
+.names en q d
+10 1
+01 1
+.end

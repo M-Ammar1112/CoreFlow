@@ -191,10 +191,31 @@ Config Config::fromJson(const Json& j) {
         r.number(*v, "verification", "rtl_time_budget_seconds", c.verification.rtlTimeBudgetSeconds);
     }
     if (const Json* o = r.section(j, "output")) {
-        r.unknownKeys(*o, "output", {"directory", "generate_graphs", "generate_html"});
+        r.unknownKeys(*o, "output", {"directory", "generate_graphs", "generate_html", "emit"});
         r.str(*o, "output", "directory", c.output.directory);
         r.boolean(*o, "output", "generate_graphs", c.output.generateGraphs);
         r.boolean(*o, "output", "generate_html", c.output.generateHtml);
+        if (const Json* em = o->find("emit"); em && !em->isNull()) {
+            c.output.emit.clear();
+            auto add = [&](const std::string& s) {
+                if (s != "blif" && s != "aag" && s != "aig" && s != "yosys" && s != "none")
+                    r.errors.push_back("'output.emit': unknown format '" + s + "' (blif, aag, aig, yosys)");
+                else if (s != "none")
+                    c.output.emit.push_back(s);
+            };
+            if (em->isString()) {
+                add(em->asString());
+            } else if (em->isArray()) {
+                for (const Json& e : em->items()) {
+                    if (e.isString())
+                        add(e.asString());
+                    else
+                        r.errors.push_back("'output.emit' entries must be strings");
+                }
+            } else {
+                r.errors.push_back("'output.emit' must be a list of formats");
+            }
+        }
     }
     if (const Json* l = r.section(j, "logging")) {
         r.unknownKeys(*l, "logging", {"verbose"});
@@ -300,6 +321,11 @@ Json Config::toJson() const {
     out["directory"] = output.directory;
     out["generate_graphs"] = output.generateGraphs;
     out["generate_html"] = output.generateHtml;
+    {
+        Json em = Json::array();
+        for (const auto& fmt : output.emit) em.push(fmt);
+        out["emit"] = std::move(em);
+    }
     j["output"] = std::move(out);
     return j;
 }

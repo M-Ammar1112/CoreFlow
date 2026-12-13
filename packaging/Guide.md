@@ -46,7 +46,9 @@ Optionally put it on your PATH: `export PATH="$PWD/bin:$PATH"` (or copy `bin/cor
 | `--top <module>` | top module (default: the only module that is not instantiated by another) |
 | `--strategy` | `basic`, `bdd`, `aig`, `qm`, `hybrid` (default `hybrid`) |
 | `--objective` | `area` (default), `delay`, `balanced` |
-| `--library` | `generic` (default), `nand`, `nor`, or a path to your own library JSON |
+| `--library` | `generic` (default), `nand`, `nor`, or a path to your own library JSON or Liberty `.lib` file |
+| `--dont-use <globs>` | comma-separated Liberty cell-name patterns to ignore (e.g. `"*lpflow*"`) |
+| `--emit <list>` | extra files next to the netlist: `blif`, `aag`, `aig`, `yosys` (default `blif,yosys`; `none`) - see `docs/FORMATS.md` |
 | `--output <dir>` | run directory (default `runs/<design>`) |
 | `--name <name>` | design name used in file names |
 | `--config <file>` | configuration file; command-line options override it |

@@ -6,6 +6,7 @@
 
 #include "coreflow/frontend/elaborator.hpp"
 #include "coreflow/frontend/parser.hpp"
+#include "coreflow/io/exchange.hpp"
 #include "coreflow/reporting/netlist_writer.hpp"
 #include "coreflow/synthesis/cost.hpp"
 #include "coreflow/utils/text.hpp"
@@ -31,7 +32,8 @@ void logResult(Logger& log, const std::string& what, const EquivResult& r) {
 
 /// Compares an implementation network against the RTL (interpreter) and the lowered Boolean network (formal).
 void compare(VerificationSummary& v, const ast::Design& design, const std::string& top,
-             const Network& lowered, const Network& impl, const Config::Verification& cfg, Logger& log) {
+             const Network& lowered, const Network& impl, const Config::Verification& cfg, Logger& log,
+             bool fromNetworkFile) {
     SimOptions so = simOptions(cfg);
     if (impl.isSequential())
         v.note =
@@ -40,20 +42,30 @@ void compare(VerificationSummary& v, const ast::Design& design, const std::strin
             "any "
             "common initial state. Clocks are assumed to tick together and asynchronous resets are modelled "
             "level-sensitive, as in the synthesised cells.";
-    try {
-        RtlEvaluator rtl(design, top);
-        v.rtlSimulation =
-            impl.isSequential() ? simulateSeqAgainstRtl(rtl, impl, so) : simulateAgainstRtl(rtl, impl, so);
-        logResult(log, "RTL interpreter vs netlist", v.rtlSimulation);
-    } catch (const CoreFlowError& e) {
+    if (fromNetworkFile) {  // BLIF/AIGER input: there is no RTL to interpret
         v.rtlSimulation = simulateEquivalence(lowered, impl, so);
-        v.rtlSimulation.detail += std::string(" (RTL interpreter unavailable: ") + e.what() +
-                                  "; compared against the lowered Boolean network instead)";
+        v.rtlSimulation.detail +=
+            " (input is a BLIF/AIGER network: compared against the network read from the file, not against "
+            "RTL)";
         v.note += std::string(v.note.empty() ? "" : " ") +
-                  "The independent RTL interpreter could not be used for this design, so the RTL-to-network "
-                  "lowering was not independently simulated.";
-        logResult(log, "lowered network vs netlist (simulation)", v.rtlSimulation);
-    }
+                  "The input was a BLIF/AIGER network, so the independent RTL interpreter was not used.";
+        logResult(log, "input network vs netlist (simulation)", v.rtlSimulation);
+    } else
+        try {
+            RtlEvaluator rtl(design, top);
+            v.rtlSimulation = impl.isSequential() ? simulateSeqAgainstRtl(rtl, impl, so)
+                                                  : simulateAgainstRtl(rtl, impl, so);
+            logResult(log, "RTL interpreter vs netlist", v.rtlSimulation);
+        } catch (const CoreFlowError& e) {
+            v.rtlSimulation = simulateEquivalence(lowered, impl, so);
+            v.rtlSimulation.detail += std::string(" (RTL interpreter unavailable: ") + e.what() +
+                                      "; compared against the lowered Boolean network instead)";
+            v.note +=
+                std::string(v.note.empty() ? "" : " ") +
+                "The independent RTL interpreter could not be used for this design, so the RTL-to-network "
+                "lowering was not independently simulated.";
+            logResult(log, "lowered network vs netlist (simulation)", v.rtlSimulation);
+        }
     if (cfg.formal) {
         v.formal = checkEquivalenceBdd(lowered, impl, BddLimits{500000, 20.0});
         logResult(log, "lowered network vs netlist (BDD)", v.formal);
@@ -116,8 +128,28 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
     r.design = std::make_shared<ast::Design>();
     Diagnostics diag;
     Network lowered;
-    try {
+    r.fromNetworkFile =
+        !config.design.sources.empty() && netFormatOfPath(config.design.sources[0]) != NetFormat::Verilog;
+    if (r.fromNetworkFile && config.design.sources.size() != 1)
+        throw CoreFlowError("a BLIF/AIGER input must be the only source file");
+    if (r.fromNetworkFile) {
+        ScopedStage st(r.times, "parse");
+        const std::string& src = config.design.sources[0];
+        log.info("reading network " + src);
+        std::vector<std::string> warns;
+        lowered = readNetworkFile(src, &warns);
         {
+            const std::string text = readFile(src);
+            r.sourceLines = static_cast<size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+        }
+        r.topName = lowered.moduleName();
+        for (const std::string& w : warns) {
+            r.diagnostics.push_back(w);
+            log.warn(w);
+        }
+    }
+    try {
+        if (!r.fromNetworkFile) {
             ScopedStage st(r.times, "parse");
             if (config.design.sources.empty()) throw CoreFlowError("no Verilog sources given");
             frontend::ParseOptions popts;
@@ -137,7 +169,7 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
                      " source lines: " + std::to_string(r.design->modules.size()) + " module(s), " +
                      std::to_string(r.design->packages.size()) + " package(s)");
         }
-        {
+        if (!r.fromNetworkFile) {
             ScopedStage st(r.times, "elaborate");
             r.topName =
                 config.design.top.empty() ? frontend::findTopModule(*r.design, diag) : config.design.top;
@@ -224,7 +256,7 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
         ScopedStage st(r.times, "verify");
         log.info("verifying (after " + secs(total.seconds()) + " of synthesis)", "verification");
         Network implNet = r.netlist.toNetwork();
-        compare(v, *r.design, r.topName, r.lowered, implNet, config.verification, log);
+        compare(v, *r.design, r.topName, r.lowered, implNet, config.verification, log, r.fromNetworkFile);
         // re-read the structural Verilog that is written to disk
         try {
             Diagnostics d2;
@@ -234,17 +266,26 @@ SynthesisResult runSynthesis(const Config& config, Logger& log) {
             if (r.lowered.isSequential()) {  // register names differ after re-parsing: compare behaviour over
                                              // cycles
                 frontend::elaborate(nd, r.topName, d2);  // must elaborate cleanly
-                try {
-                    RtlEvaluator a(*r.design, r.topName), b(nd, r.topName);
-                    v.reparse = cosimulateRtl(a, b, simOptions(config.verification));
-                } catch (const CoreFlowError& e) {  // interpreter limits (e.g. signals wider than 64 bits)
+                if (r.fromNetworkFile) {
                     v.reparse.status = EquivStatus::Inconclusive;
                     v.reparse.method = "reparse";
-                    v.reparse.detail = std::string(
-                                           "netlist.v was re-parsed and elaborated cleanly, but the cycle "
-                                           "co-simulation against the RTL was not possible: ") +
-                                       e.what();
-                }
+                    v.reparse.detail =
+                        "netlist.v was re-parsed and elaborated cleanly; the cycle co-simulation needs RTL, "
+                        "which a BLIF/AIGER input does not have";
+                } else
+                    try {
+                        RtlEvaluator a(*r.design, r.topName), b(nd, r.topName);
+                        v.reparse = cosimulateRtl(a, b, simOptions(config.verification));
+                    } catch (
+                        const CoreFlowError& e) {  // interpreter limits (e.g. signals wider than 64 bits)
+                        v.reparse.status = EquivStatus::Inconclusive;
+                        v.reparse.method = "reparse";
+                        v.reparse.detail =
+                            std::string(
+                                "netlist.v was re-parsed and elaborated cleanly, but the cycle "
+                                "co-simulation against the RTL was not possible: ") +
+                            e.what();
+                    }
             } else {
                 Network reparsed = frontend::elaborate(nd, r.topName, d2).network;
                 v.reparse = checkEquivalenceBdd(r.lowered, reparsed, BddLimits{500000, 20.0});
@@ -315,7 +356,7 @@ VerificationSummary verifyFiles(const VerifyRequest& req, Logger& log) {
         }
         logResult(log, "RTL vs netlist (cycle co-simulation)", v.rtlSimulation);
     } else {
-        compare(v, rtl, top, lowered, implNet, cfg, log);
+        compare(v, rtl, top, lowered, implNet, cfg, log, false);
     }
     decideOverall(v);
     return v;

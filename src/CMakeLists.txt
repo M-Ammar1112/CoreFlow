@@ -27,6 +27,7 @@ add_library(coreflow_lib STATIC
   synthesis/benchmark.cpp
   mapping/library.cpp
   mapping/liberty.cpp
+  io/exchange.cpp
   mapping/netlist.cpp
   mapping/mapper.cpp
   analysis/analysis.cpp

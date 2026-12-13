@@ -40,6 +40,7 @@ struct SynthesisResult {
     VerificationSummary verification;
     StageTimes times;
 
+    bool fromNetworkFile = false;          // input was a BLIF/AIGER network, not RTL
     std::string netlistVerilog;            // structural Verilog text
     std::string cellModels;                // simulation models of the library cells
     std::vector<std::string> diagnostics;  // formatted frontend warnings

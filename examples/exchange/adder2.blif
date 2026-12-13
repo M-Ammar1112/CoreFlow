@@ -1,0 +1,23 @@
+# 2-bit adder with carry-in, written by hand (BLIF).
+.model adder2
+.inputs a[0] a[1] b[0] b[1] cin
+.outputs sum[0] sum[1] cout
+.names a[0] b[0] cin sum[0]
+100 1
+010 1
+001 1
+111 1
+.names a[0] b[0] cin c1
+11- 1
+1-1 1
+-11 1
+.names a[1] b[1] c1 sum[1]
+100 1
+010 1
+001 1
+111 1
+.names a[1] b[1] c1 cout
+11- 1
+1-1 1
+-11 1
+.end

@@ -15,7 +15,8 @@ struct RunOutputs {
     std::string directory;
     std::vector<WrittenFile> files;
     bool svgGenerated = false;
-    bool svgSkippedLarge = false;  // netlist too large for a Graphviz layout in reasonable time
+    bool svgSkippedLarge = false;       // netlist too large for a Graphviz layout in reasonable time
+    std::vector<std::string> warnings;  // e.g. an exchange format that cannot express the design
 };
 
 /// Netlists with more cells than this are not rendered to SVG (the DOT file is still written).

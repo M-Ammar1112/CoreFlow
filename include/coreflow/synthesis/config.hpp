@@ -43,6 +43,7 @@ struct Config {
         std::string directory;  // empty = runs/<design name>
         bool generateGraphs = true;
         bool generateHtml = true;
+        std::vector<std::string> emit = {"blif", "yosys"};  // exchange formats: blif, aag, aig, yosys
     } output;
     bool verbose = false;
 
