@@ -361,8 +361,10 @@ class Parser {
         td.kind = TypeDef::Kind::Struct;
         td.isUnion = isKw("union");
         advance();  // struct / union
-        bool packed = acceptKw("packed");
-        if (!packed) unsupported(td.loc, "unpacked structs/unions (use 'struct packed')");
+        const bool packed = acceptKw("packed");
+        // an unpacked struct is laid out like a packed one (the difference is not observable in synthesis);
+        // unpacked unions would alias storage differently and stay unsupported
+        if (!packed && td.isUnion) unsupported(td.loc, "unpacked unions (use 'union packed')");
         if (acceptKw("signed"))
             td.base.isSigned = true;
         else
@@ -559,7 +561,28 @@ class Parser {
         }
         if (t.kind == TokKind::Identifier) {
             if (isTimeDirective()) return skipToSemicolon();
-            if (t.text[0] == '$') unsupported(t.loc, "system task '" + t.text + "' at module level");
+            if (t.text[0] == '$') {
+                static const char* const kElabTasks[] = {"$error", "$fatal", "$warning", "$info"};
+                bool known = false;
+                for (const char* n : kElabTasks) known |= t.text == n;
+                if (!known) unsupported(t.loc, "system task '" + t.text + "' at module level");
+                ElabTask et;
+                et.loc = t.loc;
+                et.name = t.text;
+                advance();
+                if (acceptSym("(")) {
+                    int depth = 1;
+                    while (depth > 0 && cur().kind != TokKind::End) {
+                        if (cur().kind == TokKind::String && et.message.empty()) et.message = cur().text;
+                        if (isSym("(")) ++depth;
+                        if (isSym(")")) --depth;
+                        advance();
+                    }
+                }
+                expectSym(";");
+                it.elabTasks.push_back(std::move(et));
+                return;
+            }
             if (isGatePrimitive()) return parseGatePrimitive(it);
             if (atTypedefName()) return parseDeclItem(it);
             if (topLevel) fail(t.loc, "unexpected '" + t.text + "' at top level");
@@ -1499,10 +1522,19 @@ class Parser {
             return parseCastTail(std::move(e));
         }
         if (t.kind == TokKind::String) {  // "abc" is an 8-bit-per-character vector (at most 8 characters)
-            if (t.text.size() > 8) fail(t.loc, "string literals longer than 8 characters are not supported");
             uint64_t v = 0;
-            for (unsigned char ch : t.text) v = (v << 8) | ch;
-            const int w = t.text.empty() ? 8 : static_cast<int>(t.text.size()) * 8;
+            int w = t.text.empty() ? 8 : static_cast<int>(t.text.size()) * 8;
+            if (t.text.size() >
+                8) {  // long strings (parameters such as "FIBONACCI"): only equality is meaningful
+                v = 1469598103934665603ull;  // 64-bit FNV-1a hash
+                for (unsigned char ch : t.text) v = (v ^ ch) * 1099511628211ull;
+                w = 64;
+                diag_.warning(t.loc,
+                              "string literal longer than 8 characters is represented by a 64-bit hash: only "
+                              "equality comparisons with other strings are meaningful");
+            } else {
+                for (unsigned char ch : t.text) v = (v << 8) | ch;
+            }
             ExprPtr e = mkNum(v, t.loc, w);
             advance();
             return e;
@@ -1633,6 +1665,7 @@ void parseSource(std::string_view source, const std::string& fileName, Diagnosti
     }
     std::string text = preprocess(source, fileName, diag, macros, opts.includeDirs);
     if (opts.xAsZero) design.xAsZero = true;
+    if (opts.ignoreInitial) design.ignoreInitial = true;
     Parser p(lex(text, fid, diag), diag, design, opts.ignoreInitial);
     p.parseAll();
 }

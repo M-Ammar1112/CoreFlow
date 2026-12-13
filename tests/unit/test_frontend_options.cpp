@@ -62,8 +62,8 @@ TEST_CASE("Frontend: string literals are 8-bit-per-character vectors", "[fronten
     auto r = evalPorts(n, {});
     CHECK(r["y"] == 0x4142);
     CHECK(r["z"] == 0);
-    CHECK_THAT(errWith("module m(output [79:0] y); assign y = \"abcdefghi\"; endmodule"),
-               ContainsSubstring("8 characters"));
+    // longer strings are hashed (equality only) and accepted with a warning
+    CHECK(errWith("module m(output [63:0] y); assign y = \"abcdefghi\"; endmodule").empty());
 }
 
 TEST_CASE("Frontend: escaped identifiers survive a netlist round trip", "[frontend][netlist]") {
@@ -99,4 +99,78 @@ TEST_CASE("Elaboration: constant switches do not count dead branches as reads", 
         " assign z = FEATURE ? unused : a;\nendmodule");
     CHECK(evalPorts(n, {{"a", 1}})["y"] == 1);
     CHECK(evalPorts(n, {{"a", 0}})["z"] == 0);
+}
+
+TEST_CASE("Frontend: unpacked structs use the packed layout", "[frontend][struct]") {
+    Network n = lowerWith(
+        "module m(input [3:0] a, input [3:0] b, output [3:0] y);\n"
+        " typedef struct { logic [3:0] x; logic [3:0] z; } pair_t;\n"
+        " pair_t p;\n assign p.x = a; assign p.z = b;\n assign y = p.x ^ p.z;\nendmodule",
+        {});
+    auto r = evalPorts(n, {{"a", 0x9}, {"b", 0x5}});
+    CHECK(r["y"] == 0xc);
+}
+
+TEST_CASE("Frontend: unpacked unions are still rejected", "[frontend][struct]") {
+    CHECK_THAT(errWith("module m(input a, output y); typedef union { logic p; logic q; } u_t; u_t v; "
+                       "assign v.p = a; assign y = v.q; endmodule"),
+               ContainsSubstring("unpacked union"));
+}
+
+TEST_CASE("Frontend: elaboration system tasks in generate blocks", "[frontend][elab]") {
+    const std::string bad =
+        "module m #(parameter W = 0)(input a, output y);\n"
+        " if (W < 1) begin : chk\n  $error(\"W must be positive\");\n end\n assign y = a;\nendmodule";
+    CHECK_THAT(errWith(bad), ContainsSubstring("W must be positive"));
+    const std::string ok =
+        "module m #(parameter W = 2)(input a, output y);\n"
+        " if (W < 1) begin : chk\n  $error(\"W must be positive\");\n end\n assign y = a;\nendmodule";
+    CHECK(errWith(ok).empty());
+}
+
+TEST_CASE("Frontend: zero replication yields no bits", "[frontend]") {
+    Network n = lowerWith(
+        "module m #(parameter W = 4, parameter N = 4)(input [N-1:0] a, output [W-1:0] y);\n"
+        " assign y = {{W-N{1'b0}}, a};\nendmodule",
+        {});
+    auto r = evalPorts(n, {{"a", 0xa}});
+    CHECK(r["y"] == 0xa);
+}
+
+TEST_CASE("Frontend: long string parameters compare by value", "[frontend][string]") {
+    const std::string src =
+        "module m #(parameter S = \"FIBONACCI_STYLE\")(input a, output y);\n"
+        " assign y = (S == \"FIBONACCI_STYLE\") ? a : ~a;\nendmodule";
+    Network n = lowerWith(src, {});
+    CHECK(evalPorts(n, {{"a", 1}})["y"] == 1);
+}
+
+TEST_CASE("Frontend: declaration initialisers follow --ignore-initial", "[options]") {
+    const std::string src =
+        "module m(input clk, input d, output q);\n reg r = 1'b0;\n always @(posedge clk) r <= d;\n assign q "
+        "= r;\n"
+        "endmodule";
+    CHECK_THAT(errWith(src), ContainsSubstring("ignore-initial"));
+    frontend::ParseOptions o;
+    o.ignoreInitial = true;
+    CHECK(lowerWith(src, o).registers().size() == 1);
+}
+
+TEST_CASE("Frontend: function-local arrays", "[frontend][function]") {
+    Network n = lowerWith(
+        "module m(input [1:0] a, output [3:0] y);\n"
+        " function [3:0] f(input [1:0] i);\n"
+        "  reg [3:0] t [0:3]; integer k;\n"
+        "  begin for (k = 0; k < 4; k = k + 1) t[k] = k * 3; f = t[i]; end\n"
+        " endfunction\n assign y = f(a);\nendmodule",
+        {});
+    for (uint64_t v = 0; v < 4; ++v) CHECK(evalPorts(n, {{"a", v}})["y"] == v * 3);
+}
+
+TEST_CASE("Frontend: undriven reads that cannot reach an output are only warnings", "[frontend]") {
+    const std::string unused =
+        "module m(input a, output y);\n wire dead; wire dead2 = dead & a;\n assign y = a;\nendmodule";
+    CHECK(errWith(unused).empty());
+    const std::string used = "module m(input a, output y);\n wire w;\n assign y = a & w;\nendmodule";
+    CHECK_THAT(errWith(used), ContainsSubstring("never driven"));
 }

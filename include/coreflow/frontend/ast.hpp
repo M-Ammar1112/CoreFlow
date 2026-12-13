@@ -309,7 +309,15 @@ struct GenConstruct {
 };
 
 /// The contents of a module, package, generate block or compilation unit.
+/// `$error("...")` / `$fatal` / `$warning` / `$info` at module or generate level: checked while elaborating.
+struct ElabTask {
+    SourceLoc loc;
+    std::string name;
+    std::string message;
+};
+
 struct Items {
+    std::vector<ElabTask> elabTasks;
     std::vector<ParamDecl> params;
     std::vector<Decl> decls;
     std::vector<ContAssign> assigns;
@@ -336,8 +344,9 @@ struct Package : Items {
 struct Design {
     std::vector<Module> modules;
     std::vector<Package> packages;
-    Items unit;            // declarations outside any module/package ($unit)
-    bool xAsZero = false;  // x/z bits outside wildcard contexts are resolved to 0 (don't care)
+    Items unit;                  // declarations outside any module/package ($unit)
+    bool ignoreInitial = false;  // `reg x = v;` variable initialisers are dropped (with a warning)
+    bool xAsZero = false;        // x/z bits outside wildcard contexts are resolved to 0 (don't care)
     [[nodiscard]] const Module* find(const std::string& name) const;
     [[nodiscard]] const Package* findPackage(const std::string& name) const;
 };

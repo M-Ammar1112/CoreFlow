@@ -369,6 +369,14 @@ class Elaborator {
     }
 
     void checkUndriven() {
+        // An undriven bit that is read is only an error when the read can reach an output or a register
+        // (e.g. the discarded upper bits of a truncated array word are harmless).
+        struct Pending {
+            const Signal* sig;
+            int off;
+            NodeId node;
+        };
+        std::vector<Pending> readUndriven;
         for (Signal& s : sigs_) {
             if (s.bits.empty()) continue;
             for (int o = 0; o < s.width; ++o) {
@@ -377,12 +385,25 @@ class Elaborator {
                 bool isOutput = s.isTopPort && s.dir == Direction::Output;
                 if (isOutput)
                     diag_.error(s.loc, "output '" + bitName(s, o) + "' is never driven");
-                else if (s.read[i] || s.dir == Direction::Output)
+                else if (s.dir == Direction::Output)
                     diag_.error(s.loc, "signal '" + bitName(s, o) + "' is used but never driven");
+                else if (s.read[i])
+                    readUndriven.push_back({&s, o, s.bits[i]});
                 else
                     diag_.warning(s.loc, "signal '" + bitName(s, o) + "' is never driven (and unused)");
                 net_.setFanin(s.bits[i], 0, net_.addConst(false));  // keep the graph well formed
             }
+        }
+        if (readUndriven.empty()) return;
+        std::vector<NodeId> roots(net_.outputs().begin(), net_.outputs().end());
+        std::vector<uint8_t> reach(net_.size(), 0);
+        for (NodeId id : net_.faninCone(std::span<const NodeId>(roots))) reach[id] = 1;
+        for (const Pending& p : readUndriven) {
+            if (reach[p.node])
+                diag_.error(p.sig->loc, "signal '" + bitName(*p.sig, p.off) + "' is used but never driven");
+            else
+                diag_.warning(p.sig->loc, "signal '" + bitName(*p.sig, p.off) +
+                                              "' is read but never driven (value unused)");
         }
     }
 
@@ -659,10 +680,11 @@ class Elaborator {
             case ExprKind::Replicate: {
                 auto n = requireConst(c, *e.ops[0], "replication count");
                 if (!n) return Bits(W, c0());
-                if (*n <= 0) {
-                    diag_.error(e.loc, "replication count must be positive");
+                if (*n < 0) {
+                    diag_.error(e.loc, "replication count must not be negative");
                     return Bits(W, c0());
                 }
+                if (*n == 0) return resizeS(Bits{}, W, false);  // `{0{x}}` inside a concatenation: no bits
                 Bits inner = eval(c, *e.ops[1], static_cast<size_t>(selfWidth(c, *e.ops[1])));
                 Bits v;
                 for (int64_t i = 0; i < *n; ++i) v.insert(v.end(), inner.begin(), inner.end());
@@ -1555,9 +1577,9 @@ class Elaborator {
                 Signal* s = lookup(*c, d.name, d.loc);
                 if (!s) continue;
                 if (s->net == NetKind::Reg || s->net == NetKind::Logic) {
-                    diag_.error(d.loc,
-                                "initial value on variable '" + d.name +
-                                    "' is not synthesizable (declare a 'wire', use 'assign', or reset it)");
+                    diag_.error(d.loc, "initial value on variable '" + d.name +
+                                           "' is not synthesizable (declare a 'wire', use 'assign', reset "
+                                           "it, or pass --ignore-initial)");
                     continue;
                 }
                 size_t W = std::max<size_t>(static_cast<size_t>(s->width),

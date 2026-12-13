@@ -10,6 +10,11 @@
   influence any output; time budget for per-cone QM/BDD resynthesis (`optimization.cone_time_budget_seconds`).
 * Fixed: an RTL-interpreter limit (signals wider than 64 bits) was reported as `NOT_EQUIVALENT` for the re-parse check;
   it is now `INCONCLUSIVE` with the reason.
+* New: unpacked structs, module/generate-level `$error`/`$fatal`/`$warning`, long string parameters (hashed, equality
+  only, with a warning), function-local arrays, zero replication, `reg x = v;` initialisers under `--ignore-initial`;
+  "never driven" is an error only if the bit reaches an output or register.
+* New: `verification.rtl_time_budget_seconds` (default 60) bounds RTL-interpreter simulation; truncated runs are reported
+  with the number of vectors actually compared.
 
 ## 0.1.0 - 2026-12-13 (alpha)
 

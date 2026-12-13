@@ -1016,7 +1016,12 @@ class S {
                 if (d.init) err(d.loc, "initialisers on memories are not supported");
             } else {
                 Decl fd = flatDecl(nb.name, b, d);
-                if (d.init) fd.init = rxTop(*d.init, d.loc);
+                if (d.init && design_.ignoreInitial && (d.net == NetKind::Reg || d.net == NetKind::Logic)) {
+                    diag_.warning(d.loc, "initial value of '" + d.name +
+                                             "' ignored: power-up values are not synthesised");
+                } else if (d.init) {
+                    fd.init = rxTop(*d.init, d.loc);
+                }
                 out_->decls.push_back(std::move(fd));
                 sigWidth_[nb.name] = sh.width;
             }
@@ -2036,8 +2041,43 @@ class S {
     void lowerDecl(const Stmt& s, std::vector<StmtPtr>& out) {
         for (const Decl& d : s.decls) {
             Shape sh = shapeOfDecl(d);
-            if (!sh.udims.empty()) {
-                err(d.loc, "local arrays are not supported");
+            if (!sh.udims.empty()) {  // local array: one temporary per word, like module memories
+                if (d.init) {
+                    err(d.loc, "initialisers on local arrays are not supported");
+                    continue;
+                }
+                int64_t words = 1;
+                for (auto& u : sh.udims) words *= dimSize(u.first, u.second);
+                if (words > kMaxElements) {
+                    err(d.loc, "local array '" + d.name + "' is too large");
+                    continue;
+                }
+                const std::string base = d.name + "$" + std::to_string(++tempCounter_);
+                Binding b;
+                b.k = Binding::K::Sig;
+                b.name = base;
+                b.shape = sh;
+                if (sh.width > 1 || !sh.pdims.empty()) {
+                    b.fmsb = sh.width - 1;
+                    b.flsb = 0;
+                    b.scalar = false;
+                }
+                std::vector<int64_t> cur;
+                enumerateWords(sh.udims, 0, cur, [&](const std::vector<int64_t>& w) {
+                    Decl dd;
+                    dd.name = wordName(base, w);
+                    dd.loc = d.loc;
+                    dd.net = NetKind::Logic;
+                    dd.isTemp = true;
+                    dd.isSigned = sh.isSigned;
+                    if (sh.width > 1 || !sh.pdims.empty()) {
+                        dd.msb = numInt(sh.width - 1, d.loc);
+                        dd.lsb = numInt(0, d.loc);
+                    }
+                    out_->decls.push_back(std::move(dd));
+                    sigWidth_[wordName(base, w)] = sh.width;
+                });
+                scopes_.back()->names[d.name] = b;
                 continue;
             }
             std::string flat = newTemp(d.name, sh, d.loc, sh.isSigned);
@@ -2450,6 +2490,13 @@ class S {
     // ================================================================================= module items
     void processItems(const Items& it, const std::string& prefix, const ScopeP& scope) {
         processTypedefsAndFuncs(it, scope);
+        for (const auto& t : it.elabTasks) {
+            const std::string text = t.name + (t.message.empty() ? "" : ": " + t.message);
+            if (t.name == "$error" || t.name == "$fatal")
+                err(t.loc, "elaboration " + text);
+            else if (t.name == "$warning")
+                diag_.warning(t.loc, "elaboration " + text);
+        }
         for (const auto& d : it.decls) declareSignal(d, prefix, *scope);
         for (const auto& a : it.assigns) {
             ExprPtr rhs = rxTop(*a.rhs, a.loc);

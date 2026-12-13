@@ -33,11 +33,20 @@ elaborator lowers to gates and that the independent RTL interpreter executes for
   `+incdir+dir` entries; relative paths are relative to the current directory.
 * `SYNTHESIS` is predefined (like Yosys and commercial tools), so `` `ifndef SYNTHESIS `` simulation-only code is skipped.
 * Escaped identifiers (`\count[0] `) are accepted, and written back escaped in the netlist.
-* String literals are 8-bit-per-character vectors (up to 8 characters), as in standard Verilog.
-* `--ignore-initial`: `initial` blocks are skipped with a warning (power-up values are not synthesised). Without
-  the option they are rejected, so the behaviour is never silently changed.
+* String literals are 8-bit-per-character vectors (up to 8 characters), as in standard Verilog. Longer strings
+  (e.g. `parameter STYLE = "FIBONACCI"`) become a 64-bit hash with a warning: only `==` / `!=` against another
+  string is meaningful.
+* `$error` / `$fatal` / `$warning` / `$info` at module or generate level are evaluated at elaboration (an error
+  aborts with the message; a warning is reported). Inside processes they stay ignored.
+* Unpacked `struct { ... }` is accepted and given the packed layout (unpacked unions are rejected).
+* Function-local arrays (`reg [7:0] t [0:3];` inside a function) are supported and unrolled like memories.
+* `{0{x}}` (zero replication, e.g. `{W-N{1'b0}}` with `W == N`) yields no bits; a negative count is an error.
+* `--ignore-initial`: `initial` blocks and `reg x = value;` declaration initialisers are skipped with a warning
+  (power-up values are not synthesised). Without the option they are rejected, so the behaviour is never silently changed.
 * `--x-as-zero`: `x`/`z` ("don't care") bits in ordinary expressions are resolved to 0 with a warning, in the
   synthesised netlist and in the RTL reference interpreter alike. Without the option they are rejected.
+* A signal that is read but never driven is an error only when the undriven bit can reach an output or a
+  register; otherwise it is a warning (the value is unused).
 * Registers whose value can never reach an output (directly or through other registers) are removed, and the
   log says how many.
 * Constant conditions (parameter switches) prune the dead branch of `if`, `?:`, `&&`, `||`, so code that is only
@@ -97,7 +106,7 @@ operands; comparison operands use the larger operand width; signedness is propag
 |---|---|
 | `initial` (unless `--ignore-initial`), `final`, delays (`#5`), `wait`, event controls inside a process, `fork` | not synthesizable |
 | `interface` / `modport`, `class`, `program`, `checker`, DPI, randomisation, `string`, `real`, `event`, dynamic / associative arrays, queues | not hardware, or not supported |
-| unpacked `struct` / `union`, `parameter type`, arrays of module instances, hierarchical references (`top.a.b`) | not implemented |
+| unpacked `union`, `parameter type`, arrays of module instances, hierarchical references (`top.a.b`) | not implemented |
 | `while` / `do-while` / `forever` loops, recursion | no static bound |
 | `inout`, tri-state (`z`), `wand`/`wor`, `supply0/1` | 2-state logic only |
 | `x`, `z`, `?` literals outside wildcard contexts (unless `--x-as-zero`) | CoreFlow is 2-state |
