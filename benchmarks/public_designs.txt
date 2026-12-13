@@ -12,3 +12,11 @@ epfl_bar | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/
 epfl_max | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/max.v | top | EPFL
 epfl_sin | https://raw.githubusercontent.com/lsils/benchmarks/master/arithmetic/sin.v | top | EPFL
 epfl_i2c | https://raw.githubusercontent.com/lsils/benchmarks/master/random_control/i2c.v | i2c | EPFL
+fe_uart_tx | https://raw.githubusercontent.com/alexforencich/verilog-uart/master/rtl/uart_tx.v | uart_tx | UART transmitter (MIT) | --ignore-initial
+fe_uart_rx | https://raw.githubusercontent.com/alexforencich/verilog-uart/master/rtl/uart_rx.v | uart_rx | UART receiver (MIT) | --ignore-initial
+fe_arbiter | https://raw.githubusercontent.com/alexforencich/verilog-axis/master/rtl/arbiter.v,https://raw.githubusercontent.com/alexforencich/verilog-axis/master/rtl/priority_encoder.v | arbiter | round-robin arbiter (MIT) | --ignore-initial
+fe_prio_enc | https://raw.githubusercontent.com/alexforencich/verilog-axis/master/rtl/priority_encoder.v | priority_encoder | priority encoder (MIT) | --ignore-initial
+fe_lfsr | https://raw.githubusercontent.com/alexforencich/verilog-lfsr/master/rtl/lfsr.v | lfsr | parametric LFSR/CRC (MIT) | --ignore-initial
+fe_i2c_master | https://raw.githubusercontent.com/alexforencich/verilog-i2c/master/rtl/i2c_master.v | i2c_master | I2C master (MIT) | --ignore-initial
+pico_simpleuart | https://raw.githubusercontent.com/YosysHQ/picorv32/main/picosoc/simpleuart.v | simpleuart | PicoSoC UART (ISC) | --ignore-initial
+pico_spimemio | https://raw.githubusercontent.com/YosysHQ/picorv32/main/picosoc/spimemio.v | spimemio | PicoSoC SPI flash controller (ISC) | --ignore-initial

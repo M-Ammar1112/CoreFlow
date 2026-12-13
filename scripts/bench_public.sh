@@ -37,11 +37,17 @@ grep -v '^\s*#' "$LIST" | while IFS='|' read -r name url top _ flags; do
   name=$(echo $name); url=$(echo $url); top=$(echo $top); flags=$(echo $flags)
   [ -z "$name" ] && continue
   [ $ALL = 1 ] || case "$WANT" in *" $name "*) ;; *) continue;; esac
-  f="$CACHE/$name.v"
-  [ -s "$f" ] || curl -fsSL "$url" -o "$f" || { echo "| $name | download failed | | | | | | |" >> "$OUT"; continue; }
+  files=""; okdl=1; k=0
+  for u in ${url//,/ }; do
+    f="$CACHE/${name}_$k.v"; k=$((k+1))
+    [ -s "$f" ] || curl -fsSL "$u" -o "$f" || { okdl=0; break; }
+    files="$files $f"
+  done
+  [ $okdl = 1 ] || { echo "| $name | download failed | | | | | | |" >> "$OUT"; continue; }
+  f="$files"
   run="$CACHE/runs/$name"; rm -rf "$run"
   s=$(date +%s%N)
-  msg=$(timeout "$TIMEOUT" "$CF" synth "$f" --top "$top" --output "$run" --no-graphs --no-html -q $flags 2>&1); rc=$?
+  msg=$(timeout "$TIMEOUT" "$CF" synth $f --top "$top" --output "$run" --no-graphs --no-html -q $flags 2>&1); rc=$?
   e=$(date +%s%N); cft=$(( (e - s) / 100000000 )); cft="$((cft/10)).$((cft%10))"
   if [ $rc = 0 ] && [ -f "$run/reports/statistics.json" ]; then
     read -r g ff st t <<<"$(cf_json "$run/reports/statistics.json")"; cfcol="$g | $ff | $st | $t"
@@ -50,7 +56,7 @@ grep -v '^\s*#' "$LIST" | while IFS='|' read -r name url top _ flags; do
   ycol="n/a | | "
   if [ $HAVE_Y = 1 ]; then
     ys=$(date +%s%N)
-    if timeout "$TIMEOUT" yosys -q -p "read_verilog -sv $f; synth -top $top -flatten; abc -g AND,NAND,OR,NOR,XOR,XNOR,MUX; opt_clean; tee -q -o $run.y.json stat -json" >/dev/null 2>&1; then
+    if timeout "$TIMEOUT" yosys -q -p "read_verilog -sv $f; hierarchy -check -top $top; synth -top $top -flatten; abc -g AND,NAND,OR,NOR,XOR,XNOR,MUX; opt_clean; tee -q -o $run.y.json stat -json" >/dev/null 2>&1; then
       ye=$(date +%s%N); read -r yg yf <<<"$(y_json "$run.y.json")"
       ycol="$yg | $yf | $(( (ye - ys) / 1000000000 ))"
     else ycol="failed | | "; fi
